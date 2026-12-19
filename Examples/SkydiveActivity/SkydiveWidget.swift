@@ -76,8 +76,21 @@ private struct NoteBadge: View {
             }.padding(18)
         } dynamicIsland: { context in
             let hasReply = context.state.feedbackNote?.kind == .reply
+            let previewLines = hasReply && context.state.issue == nil ? 4 : 3
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Badge(size:40,turns:context.state.turns) }
+                DynamicIslandExpandedRegion(.trailing) {
+                    if hasReply {
+                        Link(destination:SkydiveAttributes.replyURL) {
+                            Image(systemName:"chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width:44,height:44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Read full reply")
+                    }
+                }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing:3) {
                         Text("Skydive").font(.headline)
@@ -93,20 +106,8 @@ private struct NoteBadge: View {
                                 .lineLimit(context.state.feedbackNote == nil ? nil : 1)
                         }
                         if case .feedback(let note) = context.state.phase {
-                            NotePreview(note:note,maxLines:hasReply ? 2 : 3)
+                            NotePreview(note:note,maxLines:previewLines)
                                 .frame(maxWidth:.infinity,alignment:.leading)
-                            if hasReply {
-                                Link(destination:SkydiveAttributes.replyURL) {
-                                    Label("Read full reply",systemImage:"bubble.left.fill")
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                        .foregroundStyle(.black)
-                                        .frame(maxWidth:.infinity,minHeight:44)
-                                        .background(.cyan,in:Capsule())
-                                }
-                                .padding(.top,2)
-                            }
                         }
                     }
                     .padding(.horizontal,8).padding(.bottom,6)
@@ -133,6 +134,7 @@ private struct NoteBadge: View {
                     Badge(size:22,turns:context.state.turns)
                 }
             }
+            .widgetURL(hasReply ? SkydiveAttributes.replyURL : nil)
         }
     }
 }
