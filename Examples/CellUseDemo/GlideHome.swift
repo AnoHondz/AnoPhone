@@ -167,13 +167,26 @@ struct GlideHome: View {
                 Text(title).font(.system(size:30,weight:.bold)).tracking(-0.9).padding(.top,compact ? 16 : 40)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.2),value:title)
-                Text(verbatim:subtitle)
-                    .lineLimit(live.note == nil ? nil : 3)
+                let subtitleText = Text(verbatim:subtitle)
                     .privacySensitive(live.note != nil)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.2),value:subtitle)
                     .font(.body).lineSpacing(3).foregroundStyle(ink.opacity(0.73))
-                    .frame(maxWidth:320).fixedSize(horizontal:false,vertical:true).padding(.top,12)
+                    .frame(maxWidth:320).fixedSize(horizontal:false,vertical:true)
+                Group {
+                    if live.note != nil && !textSize.isAccessibilitySize {
+                        ViewThatFits(in:.vertical) {
+                            subtitleText
+                            ScrollView {
+                                subtitleText
+                            }
+                            .frame(maxWidth:320)
+                        }
+                        .frame(maxHeight:geo.size.height * 0.24)
+                    } else {
+                        subtitleText
+                    }
+                }.padding(.top,12)
                 if live.note != nil && !live.quietInput {
                     Button("Read full message") {
                         if let saved = inbox.items.first, saved.note == live.note { inbox.open(saved.id) }

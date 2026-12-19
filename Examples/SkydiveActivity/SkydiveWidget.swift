@@ -23,6 +23,32 @@ private struct Badge: View {
     }
 }
 
+private struct NotePreview: View {
+    let note: SessionNote
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        Text(verbatim:note.text)
+            .font(.subheadline)
+            .lineLimit(textSize.isAccessibilitySize ? 1 : 3)
+            .fixedSize(horizontal:false,vertical:true)
+            .privacySensitive()
+    }
+}
+
+private struct NoteBadge: View {
+    let note: SessionNote
+
+    var body: some View {
+        let symbol = note.kind == .help ? "exclamationmark.circle.fill" : "bubble.left.fill"
+        let tint: Color = note.kind == .help ? .orange : .cyan
+        Image(systemName:symbol)
+            .font(.caption2)
+            .foregroundStyle(tint)
+            .accessibilityLabel(note.kind == .help ? "Skydive needs help" : "Skydive reply")
+    }
+}
+
 @main struct SkydiveWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for:SkydiveAttributes.self) { context in
@@ -38,7 +64,7 @@ private struct Badge: View {
                     if let issue = context.state.issue {
                         Text(issue.title).font(.subheadline).foregroundStyle(.secondary)
                     } else if let note = context.state.feedbackNote, note.needsAlert {
-                        Text(verbatim:note.text).font(.subheadline).lineLimit(3).privacySensitive()
+                        NotePreview(note:note)
                     } else {
                         Text(context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -60,11 +86,10 @@ private struct Badge: View {
                     VStack(alignment:.leading,spacing:4) {
                         if let issue = context.state.issue {
                             Text(issue.hint).font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(context.state.feedbackNote == nil ? nil : 1)
                         }
                         if case .feedback(let note) = context.state.phase {
-                            Text(verbatim:note.text)
-                                .font(.subheadline).lineLimit(5).privacySensitive()
-                                .fixedSize(horizontal:false,vertical:true)
+                            NotePreview(note:note)
                                 .frame(maxWidth:.infinity,alignment:.leading)
                         }
                     }
@@ -77,20 +102,7 @@ private struct Badge: View {
                     Image(systemName:"exclamationmark.circle").foregroundStyle(.orange)
                         .accessibilityLabel(context.state.title)
                 } else if let note = context.state.feedbackNote, note.needsAlert {
-                    HStack(spacing:3) {
-                        if note.kind == .done {
-                            Image(systemName:"checkmark.circle.fill")
-                                .font(.caption2).foregroundStyle(Color.green)
-                        } else if note.kind == .help {
-                            Image(systemName:"exclamationmark.circle.fill")
-                                .font(.caption2).foregroundStyle(Color.orange)
-                        }
-                        Text(verbatim:note.islandText)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .privacySensitive()
-                    }
-                    .accessibilityLabel(note.text)
+                    NoteBadge(note:note)
                 } else if context.state.sharingActive {
                     VoiceBars(levels:context.state.levels)
                 } else if context.state.phase == .ready {
@@ -100,14 +112,7 @@ private struct Badge: View {
                 }
             } minimal: {
                 if let note = context.state.feedbackNote, note.needsAlert {
-                    let symbol = note.kind == .done ? "checkmark.circle.fill"
-                        : (note.kind == .help ? "exclamationmark.circle.fill" : "bubble.left.fill")
-                    let tint: Color = note.kind == .done ? .green
-                        : (note.kind == .help ? .orange : .cyan)
-                    Image(systemName:symbol)
-                        .font(.caption2)
-                        .foregroundStyle(tint)
-                        .accessibilityLabel(note.text)
+                    NoteBadge(note:note)
                 } else {
                     Badge(size:22,turns:context.state.turns)
                 }
