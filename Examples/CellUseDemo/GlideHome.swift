@@ -232,13 +232,9 @@ struct GlideHome: View {
                     .fixedSize(horizontal:false,vertical:true)
                 Group {
                     if showsReply {
-                        let reply = Button(action:openLiveReply) {
-                            subtitleText.contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .privacySensitive()
-                        .accessibilityHint("Opens the full reply")
-                        .accessibilityIdentifier("session-reply")
+                        let reply = subtitleText
+                            .privacySensitive()
+                            .accessibilityIdentifier("session-reply")
                         if textSize.isAccessibilitySize {
                             reply
                         } else {
