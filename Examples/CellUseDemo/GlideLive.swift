@@ -966,14 +966,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     // Never send the model a partial scroll as the next actionable view.
                     scrollInFlight = kind == "computer.scroll"
                     defer { scrollInFlight = false }
-                    let pace = navigated ? 1.0 : 0.65
                     try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",contextIsValid:{
                         self.transition == current && self.streaming && self.leftApp && model.backgrounded && model.inputReady &&
                         model.session?.id == device.id && Date().timeIntervalSince(self.frameTime) < 1.5 &&
                         model.latestFrame.map(self.valid) == true
                     },send:{ event in
                         try await device.command(CellUseRuntime.nativeCommand(event,width:Int(size.width),height:Int(size.height)))
-                    },sleep:{ delay in try await Task.sleep(for:.seconds(delay * pace)) })
+                    })
                     try Task.checkCancellation()
                     inputs += 1; lastAction = Date()
                 }

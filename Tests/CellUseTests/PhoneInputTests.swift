@@ -38,6 +38,30 @@ import Testing
     #expect(events == Array("Hello 20!").map { .character($0) })
 }
 
+@Test @MainActor func typingAllowsForQueuedKeyRelease() async throws {
+    for text in ["a", "Mississippi 11!!", String(repeating: "A", count: 32)] {
+        var events: [PhoneInputEvent] = []
+        var gaps: [Int] = []
+        try await PhoneInputDelivery.deliver(.typeText(text), contextIsValid: { true },
+            send: { events.append($0) }, sleep: { delay in
+                #expect(delay == 0.020)
+                gaps.append(events.count)
+            })
+        #expect(events == text.map { .character($0) })
+        #expect(gaps == Array(1...text.count))
+    }
+}
+
+@Test @MainActor func interruptedTypingReleasesWithoutSendingAnotherKey() async throws {
+    var events: [PhoneInputEvent] = []
+    do {
+        try await PhoneInputDelivery.deliver(.typeText("abc"), contextIsValid: { true },
+            send: { events.append($0) }, sleep: { _ in throw CancellationError() })
+        Issue.record("Cancelled text completed")
+    } catch is CancellationError {}
+    #expect(events == [.character("a"), .releaseAll])
+}
+
 @Test @MainActor func changedContextStopsTextWithoutReplayingPrefix() async {
     var events: [PhoneInputEvent] = []
     do {

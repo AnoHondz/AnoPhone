@@ -62,7 +62,14 @@ patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
     pub fn new(inner: R, host_info: PairableHostInfo) -> Self {'''),
 ('let pin = format!("{:06}", rand::rng().random_range(0..1_000_000));','let pin = self.pending_code.take().unwrap_or_else(Self::new_code);'),
 ('deliver_pin_before_m2(pin, pin_callback,','deliver_pin_before_m2(pin.to_string(), pin_callback,')])
+# Limit shorter holds to keyboard taps and single touches. Preserve the
+# hardware-button debounce interval, drag timings and key-up cleanup.
+patch('Vendor/idevice/idevice/src/services/core_device/hid.rs', [
+('crate::time::sleep(std::time::Duration::from_millis(50)).await;',
+ 'crate::time::sleep(std::time::Duration::from_millis(34)).await;')])
 patch('Rust/DeviceHubFFI/src/protocol.rs',[
+('tokio::time::sleep(INPUT_TAP_HOLD).await;',
+ 'tokio::time::sleep(Duration::from_millis(15)).await;'),
 ('    let deadline = tokio::time::sleep(Duration::from_secs(120));\n    tokio::pin!(deadline);\n',''),
 ("                _ = &mut deadline => break 'probe Ok(()),\n",""),
 ('            tokio::time::sleep(Duration::from_secs(1)).await;\n            Ok::<(), PublicFailure>(())','            tokio::time::sleep(Duration::from_millis(65)).await;\n            Ok::<(), PublicFailure>(())'),
