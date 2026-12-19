@@ -25,12 +25,13 @@ private struct Badge: View {
 
 private struct NotePreview: View {
     let note: SessionNote
+    var maxLines = 3
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Text(verbatim:note.text)
             .font(.subheadline)
-            .lineLimit(textSize.isAccessibilitySize ? 1 : 3)
+            .lineLimit(textSize.isAccessibilitySize ? 1 : maxLines)
             .fixedSize(horizontal:false,vertical:true)
             .privacySensitive()
     }
@@ -74,12 +75,15 @@ private struct NoteBadge: View {
                 Image(systemName:"chevron.right").foregroundStyle(.secondary)
             }.padding(18)
         } dynamicIsland: { context in
-            DynamicIsland {
+            let hasReply = context.state.feedbackNote?.kind == .reply
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Badge(size:40,turns:context.state.turns) }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing:3) {
                         Text("Skydive").font(.headline)
-                        Text(context.state.title).font(.caption).foregroundStyle(.secondary)
+                        if !hasReply {
+                            Text(context.state.title).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -89,8 +93,20 @@ private struct NoteBadge: View {
                                 .lineLimit(context.state.feedbackNote == nil ? nil : 1)
                         }
                         if case .feedback(let note) = context.state.phase {
-                            NotePreview(note:note)
+                            NotePreview(note:note,maxLines:hasReply ? 2 : 3)
                                 .frame(maxWidth:.infinity,alignment:.leading)
+                            if hasReply {
+                                Link(destination:SkydiveAttributes.replyURL) {
+                                    Label("Read full reply",systemImage:"bubble.left.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .foregroundStyle(.black)
+                                        .frame(maxWidth:.infinity,minHeight:44)
+                                        .background(.cyan,in:Capsule())
+                                }
+                                .padding(.top,2)
+                            }
                         }
                     }
                     .padding(.horizontal,8).padding(.bottom,6)

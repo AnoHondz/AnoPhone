@@ -138,6 +138,15 @@ struct GlideHome: View {
         }
     }
 
+    private func openLiveReply() {
+        if let note = live.note {
+            if let saved = inbox.items.first, saved.note == note { inbox.open(saved.id) }
+            else { showReply = true }
+        } else {
+            inbox.open(inbox.items.first?.id)
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
@@ -188,10 +197,7 @@ struct GlideHome: View {
                     }
                 }.padding(.top,12)
                 if live.note != nil && !live.quietInput {
-                    Button("Read full message") {
-                        if let saved = inbox.items.first, saved.note == live.note { inbox.open(saved.id) }
-                        else { showReply = true }
-                    }
+                    Button("Read full message",action:openLiveReply)
                         .font(.subheadline.weight(.medium)).padding(.top,8)
                 }
                 if !account.code.isEmpty {
@@ -275,6 +281,9 @@ struct GlideHome: View {
         .preferredColorScheme(.light)
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
+        .onOpenURL { url in
+            if url == SkydiveAttributes.replyURL { openLiveReply() }
+        }
         .onChange(of:live.note) { _, note in if note == nil { showReply = false } }
         .onChange(of:account.signedIn) { _, signedIn in
             if !signedIn { inbox.presented = false; inbox.clear() }
