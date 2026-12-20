@@ -334,10 +334,8 @@ final class ProbeModel {
             let configuration = try DeviceHubTransportConfiguration(
                 controllerDisplayName: "Skydive", controllerModel: "Mac17,7",
                 remoteTargetPolicy: .authenticatedDevices)
-            let persistence = PairingPersistenceClient.live(
-                descriptor: .pairingVault(service: "\(Bundle.main.bundleIdentifier ?? "PhoneProbe").pairing"))
             client = DeviceHubClient.live(nativeSessions: native, configuration: configuration,
-                diagnostics: diagnostics.recorder, pairingPersistence: persistence)
+                diagnostics: diagnostics.recorder, pairingPersistence: pairingVault)
             devices = try await client!.pairedDevices()
             initialized = true
             message = "Keep LocalDevVPN enabled. Your saved pairing will be verified through the selected route."
@@ -389,7 +387,20 @@ final class ProbeModel {
         }
     }
 
-    func startPairing() {
+    private let pairingVault = PairingPersistenceClient.live(
+        descriptor: .pairingVault(service: "\(Bundle.main.bundleIdentifier ?? "PhoneProbe").pairing"))
+
+    func pairingServiceName() async throws -> String {
+        try await pairingVault.loadOrCreateControllerIdentity().identifier.rawValue.uuidString
+    }
+
+    func cancelPairing() async {
+        guard pairing, let pairingTask else { return }
+        pairingTask.cancel()
+        await pairingTask.value
+    }
+
+    func startPairing(discoveryOnly: Bool = false) {
         guard canStart, let client else { return }
         startDiscovery()
         newRun()
@@ -421,6 +432,7 @@ final class ProbeModel {
                         advertising = true
                         message = "Pairing is discoverable. Open Developer Mode in Settings on this iPhone."
                     case .waitingForCodeEntry(let code):
+                        guard !discoveryOnly else { continue }
                         // First event displays the fresh code before leaving the app.
                         // The second is the same challenge when Settings connects.
                         let repeated = pairingCode == code.displayValue

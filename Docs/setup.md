@@ -13,6 +13,24 @@ The standalone `CellUse` and `CellUseTunnel` packages declare iOS 17; an app usi
 the supplied native runtime uses the higher minimum. See
 [version requirements](faq.md#why-does-the-native-runtime-require-ios-27).
 
+### If Developer Mode is missing in the installed iOS 27 app
+
+In Skydive, open **Settings → Phone control → Show Developer Mode** before
+connecting the VPN. Allow Local Network access and keep Wi-Fi on. If you
+already have a code, **Developer Mode missing?** ends that attempt and starts
+discovery. You can leave the VPN connected.
+
+When **Check Developer Mode** appears, open **Settings → Privacy & Security**
+on the iPhone. If Developer Mode appears, read the security warning, decide
+whether to enable it, then restart and confirm as prompted. Reopen Skydive
+and start pairing for a fresh code. If already enabled, tap **Developer Mode
+is on** to continue setup.
+
+The app checks that it can discover its own pairing service. Only iOS can
+show and enable the switch. If it stays hidden, retry discovery and reopen
+Privacy & Security promptly. You may still need [Xcode on a trusted Mac](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
+Preparing developer services for screen and touch is a separate step.
+
 ### Initial device setup
 
 1. Sign and install the demo using Xcode on a Mac, or the unsigned release IPA
