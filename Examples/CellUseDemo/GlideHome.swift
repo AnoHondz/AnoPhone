@@ -328,7 +328,11 @@ struct GlideHome: View {
             if url == SkydiveAttributes.replyURL { openLiveReply() }
         }
         .onChange(of:account.signedIn) { _, signedIn in
-            if !signedIn { inbox.presented = false; inbox.clear() }
+            if !signedIn {
+                inbox.presented = false
+                inbox.clear()
+                live.clearSessionMessage()
+            }
         }
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
         .sheet(item:$expandedReply) { reply in
