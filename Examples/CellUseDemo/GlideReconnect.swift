@@ -4,16 +4,12 @@ import DeviceHubMedia
 import NetworkExtension
 
 enum GlideReconnectError: Error {
-    case tunnel, unavailable, choose, pairing, network, portrait, busy
+    case tunnel, unavailable, choose, pairing, network, busy
 }
 
 @MainActor extension ProbeModel {
     var readyToStream: Bool {
-        phoneReady && hasFreshFrame
-    }
-
-    private var hasFreshFrame: Bool {
-        guard let frame = latestFrame else { return false }
+        guard phoneReady, let frame = latestFrame else { return false }
         return (0...1.5).contains(-frame.metadata.receivedAt.timeIntervalSinceNow)
     }
 
@@ -79,9 +75,6 @@ enum GlideReconnectError: Error {
             if requested && !connecting && !hasSession { break }
             if requested && readyToStream { continue }
             try await Task.sleep(for:.milliseconds(40))
-        }
-        if hasSession, let frame = latestFrame, hasFreshFrame, frame.metadata.orientation != .portrait {
-            throw GlideReconnectError.portrait
         }
         throw GlideReconnectError.unavailable
     }
