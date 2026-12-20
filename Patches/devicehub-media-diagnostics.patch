@@ -245,7 +245,7 @@
                  error: mediaSystemError(
 --- a/Rust/DeviceHubFFI/include/device_hub_ffi.h
 +++ b/Rust/DeviceHubFFI/include/device_hub_ffi.h
-@@ -209,11 +209,14 @@ typedef uint32_t DhEventKind;
+@@ -209,11 +209,14 @@
  #define DH_EVENT_VIDEO_DISCONTINUITY ((DhEventKind)17)
  #define DH_EVENT_INPUT_READY ((DhEventKind)18)
  #define DH_EVENT_DISPLAY_GEOMETRY ((DhEventKind)19)
@@ -262,7 +262,7 @@
  #define DH_VIDEO_NEGOTIATION_SUCCEEDED ((DhVideoNegotiationOutcome)1)
 --- a/Rust/DeviceHubFFI/src/abi.rs
 +++ b/Rust/DeviceHubFFI/src/abi.rs
-@@ -336,6 +336,8 @@ pub enum DhEventKind {
+@@ -336,6 +336,8 @@
      InputReady = 18,
      /// `display_geometry` contains device-reported orientation and pixel geometry.
      DisplayGeometry = 19,
@@ -271,7 +271,7 @@
  }
  
  /// Operation selected by [`DhRemoteSessionConfig`].
-@@ -348,6 +350,8 @@ pub enum DhRemoteOperation {
+@@ -348,6 +350,8 @@
      ControlStream = 2,
      /// Authenticate one discovered endpoint with Pair Verify and complete.
      PairVerify = 3,
@@ -324,7 +324,7 @@
      }
 --- a/Rust/DeviceHubFFI/src/session.rs
 +++ b/Rust/DeviceHubFFI/src/session.rs
-@@ -153,6 +153,7 @@ enum EventMessage {
+@@ -153,6 +153,7 @@
          dimensions: PngDimensions,
      },
      InputReady,
@@ -332,7 +332,7 @@
      DisplayGeometry(DhDisplayGeometry),
      Completed,
      Failed(Vec<u8>),
-@@ -191,14 +192,25 @@ pub(crate) enum ControlCommand {
+@@ -191,14 +192,25 @@
  /// Protocol-owned receive side and readiness gates for generation-safe control.
  pub(crate) struct ControlGate {
      receiver: mpsc::Receiver<ControlCommand>,
@@ -360,7 +360,7 @@
      }
  
      pub(crate) async fn receive(&mut self) -> Option<ControlCommand> {
-@@ -206,9 +218,36 @@ impl ControlGate {
+@@ -206,9 +218,36 @@
      }
  }
  
@@ -398,18 +398,18 @@
          self.video_control_ready.store(false, Ordering::Release);
          self.video_negotiation_pending
              .store(false, Ordering::Release);
-@@ -331,6 +370,10 @@ impl EventEmitter {
-         self.send(EventMessage::InputReady)
-     }
+@@ -329,6 +368,10 @@
  
-+    pub(crate) fn input_suspended(&self) -> Result<(), PublicFailure> {
-+        self.send(EventMessage::InputSuspended)
+     pub(crate) fn input_ready(&self) -> Result<(), PublicFailure> {
+         self.send(EventMessage::InputReady)
 +    }
 +
++    pub(crate) fn input_suspended(&self) -> Result<(), PublicFailure> {
++        self.send(EventMessage::InputSuspended)
+     }
+ 
      pub(crate) fn display_geometry(
-         &self,
-         geometry: DhDisplayGeometry,
-@@ -611,7 +654,7 @@ pub(crate) struct Session {
+@@ -611,7 +654,7 @@
      dispatcher: Option<JoinHandle<()>>,
      emitter: EventEmitter,
      generation: DhGeneration,
@@ -418,7 +418,7 @@
      lifecycle: Arc<AtomicU8>,
      media: MediaEmitter,
      pending_request_id: Arc<AtomicU64>,
-@@ -674,7 +717,7 @@ impl Session {
+@@ -674,7 +717,7 @@
          let (cancel, cancel_receiver) = watch::channel(false);
          let (acknowledgements, acknowledgement_receiver) = mpsc::channel(ACK_QUEUE_CAPACITY);
          let (controls, control_receiver) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
@@ -427,7 +427,7 @@
          let video_control_ready = Arc::new(AtomicBool::new(false));
          let video_negotiation_pending = Arc::new(AtomicBool::new(false));
          let control_gate = ControlGate {
-@@ -804,7 +847,7 @@ impl Session {
+@@ -804,7 +847,7 @@
                          self.media.disable();
                          let _ = self.start.send(StartCommand::Shutdown);
                          let _ = self.cancel.send(true);
@@ -436,7 +436,7 @@
                          self.video_control_ready.store(false, Ordering::Release);
                          self.video_negotiation_pending
                              .store(false, Ordering::Release);
-@@ -824,7 +867,7 @@ impl Session {
+@@ -824,7 +867,7 @@
                      {
                          self.media.disable();
                          self.pending_request_id.store(0, Ordering::Release);
@@ -445,7 +445,7 @@
                          self.video_control_ready.store(false, Ordering::Release);
                          self.video_negotiation_pending
                              .store(false, Ordering::Release);
-@@ -982,8 +1025,7 @@ impl Session {
+@@ -982,8 +1025,7 @@
          generation: DhGeneration,
          intent: TouchIntent,
      ) -> Result<(), PublicFailure> {
@@ -455,7 +455,7 @@
      }
  
      pub(crate) fn send_keyboard(
-@@ -991,8 +1033,7 @@ impl Session {
+@@ -991,8 +1033,7 @@
          generation: DhGeneration,
          intent: KeyboardIntent,
      ) -> Result<(), PublicFailure> {
@@ -465,7 +465,7 @@
      }
  
      pub(crate) fn send_hardware_button(
-@@ -1000,8 +1041,8 @@ impl Session {
+@@ -1000,8 +1041,8 @@
          generation: DhGeneration,
          intent: HardwareButtonIntent,
      ) -> Result<(), PublicFailure> {
@@ -476,7 +476,7 @@
              ControlCommand::HardwareButton(intent),
              "hardware_button_input",
          )
-@@ -1012,22 +1053,28 @@ impl Session {
+@@ -1012,22 +1053,28 @@
          generation: DhGeneration,
          intent: RotationIntent,
      ) -> Result<(), PublicFailure> {
@@ -488,10 +488,12 @@
      pub(crate) fn release_all_input(&self, generation: DhGeneration) -> Result<(), PublicFailure> {
 -        self.require_input_ready(generation)?;
 -        self.enqueue_control(ControlCommand::ReleaseAllInput, "input_cleanup")
-+        self.enqueue_input(generation, ControlCommand::ReleaseAllInput, "input_cleanup")
-     }
- 
+-    }
+-
 -    fn require_input_ready(&self, generation: DhGeneration) -> Result<(), PublicFailure> {
++        self.enqueue_input(generation, ControlCommand::ReleaseAllInput, "input_cleanup")
++    }
++
 +    fn enqueue_input(
 +        &self,
 +        generation: DhGeneration,
@@ -515,7 +517,7 @@
      }
  
      fn require_generation(
-@@ -1081,7 +1128,7 @@ impl Session {
+@@ -1081,7 +1128,7 @@
          self.media.disable();
          let previous = self.lifecycle.swap(STATE_STOPPED, Ordering::AcqRel);
          self.pending_request_id.store(0, Ordering::Release);
@@ -524,7 +526,7 @@
          self.video_control_ready.store(false, Ordering::Release);
          self.video_negotiation_pending
              .store(false, Ordering::Release);
-@@ -1172,7 +1219,7 @@ fn run_worker(
+@@ -1172,7 +1219,7 @@
      let is_control_stream = matches!(
          &operation,
          Operation::Remote(operation)
@@ -533,7 +535,7 @@
      );
      let result = if is_control_stream {
          Some(runtime.block_on(crate::protocol::run(
-@@ -1370,6 +1417,15 @@ fn invoke_callback(
+@@ -1370,6 +1417,15 @@
              DhBytes::empty(),
              None,
          ),
@@ -551,7 +553,7 @@
              (
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
-@@ -402,6 +402,12 @@ async fn run_remote(
+@@ -402,6 +402,12 @@
      let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
  
      match operation.mode {
@@ -564,7 +566,7 @@
          RemoteMode::Screenshot => {
              capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
              stage(
-@@ -469,12 +475,20 @@ async fn capture_screenshot(
+@@ -469,12 +475,20 @@
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
      emitter: &EventEmitter,
@@ -586,7 +588,7 @@
      let screenshot = stage(
          SCREENSHOT_TIMEOUT,
          PublicFailure::new(
-@@ -494,7 +508,195 @@ async fn capture_screenshot(
+@@ -494,7 +508,195 @@
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -783,7 +785,7 @@
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +939,7 @@ async fn run_control_stream(
+@@ -737,7 +939,7 @@
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -792,7 +794,7 @@
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -1127,7 +1329,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1127,7 +1329,7 @@
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -801,7 +803,7 @@
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1339,7 @@ async fn handle_control_command(
+@@ -1137,6 +1339,7 @@
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -839,7 +841,7 @@
      }
 --- a/Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift
 +++ b/Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift
-@@ -9,8 +9,8 @@ public extension NativeSessionClient {
+@@ -9,8 +9,8 @@
      /// Construction only validates the linked ABI. It does not read or change
      /// pairing records, credentials, profiles, signing state, or any device.
      @MainActor
@@ -850,7 +852,7 @@
      }
  }
  
-@@ -28,12 +28,13 @@ final class DeviceHubNativeSessionFactory {
+@@ -28,12 +28,13 @@
      private enum ControlOnlySessionCreation {
          case pairing(NativePairingSessionRequest)
          case pairVerify(NativeRemoteSessionRequest)
@@ -865,7 +867,7 @@
                  request.generation
              }
          }
-@@ -44,6 +45,8 @@ final class DeviceHubNativeSessionFactory {
+@@ -44,6 +45,8 @@
              switch self {
              case let .pairing(request):
                  try await executor.createPairing(request)
@@ -874,7 +876,7 @@
              case let .pairVerify(request):
                  try await executor.createRemote(
                      request,
-@@ -70,6 +73,7 @@ final class DeviceHubNativeSessionFactory {
+@@ -70,6 +73,7 @@
      private static let eventBufferCapacity = 64
  
      private let environment: Environment
@@ -882,7 +884,7 @@
      private let nativeCapabilities: NativeSessionCapabilities
  
      var client: NativeSessionClient {
-@@ -97,7 +101,8 @@ final class DeviceHubNativeSessionFactory {
+@@ -97,7 +101,8 @@
          )
      }
  
@@ -892,7 +894,7 @@
          let rawCapabilities = environment.functions.capabilities()
          _ = try DeviceHubNativeABI(
              version: environment.functions.abiVersion(),
-@@ -120,6 +125,9 @@ final class DeviceHubNativeSessionFactory {
+@@ -120,6 +125,9 @@
      private func makeRemoteSession(
          _ request: NativeRemoteSessionRequest
      ) async throws(NativeSessionFailure) -> NativeSession {
@@ -902,7 +904,7 @@
          let relay = DeviceHubNativeSessionRelay()
          let videoBridge: NativeVideoEventBridge
          do {
-@@ -144,10 +152,9 @@ final class DeviceHubNativeSessionFactory {
+@@ -144,10 +152,9 @@
              generation: request.generation,
              context: context,
              relay: relay,
@@ -914,7 +916,7 @@
              try await rollback(
                  executor,
                  preserving: Self.invalidStateFailure
-@@ -229,10 +236,9 @@ final class DeviceHubNativeSessionFactory {
+@@ -229,10 +236,9 @@
              generation: creation.generation,
              context: context,
              relay: relay,
@@ -926,7 +928,7 @@
              try await rollback(
                  executor,
                  preserving: Self.invalidStateFailure
-@@ -278,6 +284,7 @@ final class DeviceHubNativeSessionFactory {
+@@ -278,6 +284,7 @@
                  case .displayFirstFrame,
                       .displayGeometry,
                       .inputReady,
@@ -934,7 +936,7 @@
                       .pairingCode,
                       .pairingListenerReady,
                       .phaseChanged,
-@@ -299,7 +306,6 @@ final class DeviceHubNativeSessionFactory {
+@@ -299,7 +306,6 @@
          generation: SessionGeneration,
          context: DeviceHubNativeCallbackContext,
          relay: DeviceHubNativeSessionRelay,
@@ -942,7 +944,7 @@
          cleanupSurface: @escaping @Sendable () async -> Void
      ) -> DeviceHubNativeSessionExecutor {
          DeviceHubNativeSessionExecutor(
-@@ -308,20 +314,15 @@ final class DeviceHubNativeSessionFactory {
+@@ -308,20 +314,15 @@
              context: context,
              retainedContext: Unmanaged.passRetained(context),
              relay: relay,
@@ -1158,7 +1160,7 @@
  import DeviceHubTransport
  import Foundation
  import OSLog
-@@ -34,7 +33,6 @@ final class DeviceHubNativeCallbackContext: @unchecked Sendable {
+@@ -34,7 +33,6 @@
          category: "native-session"
      )
  
@@ -1166,7 +1168,7 @@
      private var controlDecoder: DeviceHubNativeEventDecoder
      private let controlContinuation:
          AsyncThrowingStream<NativeSessionEvent, Error>.Continuation
-@@ -56,18 +54,16 @@ final class DeviceHubNativeCallbackContext: @unchecked Sendable {
+@@ -56,18 +54,16 @@
          controlContinuation:
          AsyncThrowingStream<NativeSessionEvent, Error>.Continuation,
          relay: DeviceHubNativeSessionRelay,
@@ -1186,7 +1188,7 @@
                  ? DeviceHubNativeMediaEventDecoder(generation: generation)
                  : nil
          self.now = now
-@@ -113,6 +109,10 @@ final class DeviceHubNativeCallbackContext: @unchecked Sendable {
+@@ -113,6 +109,10 @@
                  lock.withLock {
                      currentGeometry = geometry
                  }
@@ -1197,7 +1199,7 @@
              }
              switch event {
              case .cancelled, .completed, .failed:
-@@ -121,21 +121,13 @@ final class DeviceHubNativeCallbackContext: @unchecked Sendable {
+@@ -121,21 +121,13 @@
                  emit(event)
              }
  
@@ -1226,7 +1228,7 @@
          }
      }
  
-@@ -166,8 +158,8 @@ final class DeviceHubNativeCallbackContext: @unchecked Sendable {
+@@ -166,8 +158,8 @@
          }
  
          switch decoded {
@@ -1237,10 +1239,13 @@
  
          case let .configuration(configuration):
              handleConfiguration(configuration)
-@@ -180,21 +172,6 @@ final class DeviceHubNativeCallbackContext: @unchecked Sendable {
-         }
-     }
+@@ -177,21 +169,6 @@
  
+         case let .discontinuity(discontinuity):
+             handleDiscontinuity(discontinuity)
+-        }
+-    }
+-
 -    private func handleDatagram(_ datagram: DeviceHubNativeVideoDatagram) {
 -        guard let avConference else {
 -            fail(videoDatagramFailure)
@@ -1253,13 +1258,10 @@
 -                "AVConference rejected an inbound datagram"
 -            )
 -            fail(videoDatagramFailure)
--        }
--    }
--
-     private func handleConfiguration(
-         _ configuration: DeviceHubNativeVideoConfiguration
-     ) {
-@@ -319,34 +296,6 @@ extension DeviceHubNativeCallbackContext {
+         }
+     }
+ 
+@@ -319,34 +296,6 @@
          }
      }
  
@@ -1294,7 +1296,7 @@
      func beginClosing() {
          lock.withLock {
              guard !isClosing else {
-@@ -511,41 +460,3 @@ extension DeviceHubNativeCallbackContext {
+@@ -511,41 +460,3 @@
          )
      }
  }
@@ -1376,7 +1378,7 @@
          if let handle {
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionOperation.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionOperation.swift
-@@ -233,6 +233,11 @@ actor RemoteSessionOperation {
+@@ -233,6 +233,11 @@
                  try emit(.hidReadinessChanged(.ready))
              }
  
@@ -1388,7 +1390,7 @@
          case let .displayGeometry(geometry):
              displayGeometry = geometry
  
-@@ -290,14 +295,26 @@ actor RemoteSessionOperation {
+@@ -290,14 +295,26 @@
  
          case let .screenshot(screenshot):
              let image = try decode(screenshot)
@@ -1422,7 +1424,7 @@
              frameContinuation.yield(RemoteDisplayFrame(
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionLifecycle.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionLifecycle.swift
-@@ -22,6 +22,8 @@ public enum NativeSessionEvent:
+@@ -22,6 +22,8 @@
      case failed(NativeSessionFailure)
      /// The authenticated remote HID service is ready for ordered input.
      case inputReady
@@ -1431,7 +1433,7 @@
      case pairingCode(PairingCode)
      case pairingListenerReady(port: UInt16)
      case pairRecordCommitted(
-@@ -53,6 +55,8 @@ public enum NativeSessionEvent:
+@@ -53,6 +55,8 @@
              "failed"
          case .inputReady:
              "input-ready"
@@ -1442,7 +1444,7 @@
          case .pairingListenerReady:
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift
-@@ -258,6 +258,7 @@ actor PairingOperation {
+@@ -258,6 +258,7 @@
          case .displayFirstFrame,
               .displayGeometry,
               .inputReady,
@@ -1452,13 +1454,13 @@
              throw DeviceHubError.secureConnectionFailed
 --- a/Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift
 +++ b/Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift
-@@ -194,6 +194,9 @@ struct DeviceHubNativeEventDecoder {
+@@ -193,6 +193,9 @@
+ 
          case DH_EVENT_INPUT_READY:
              return .event(.inputReady)
- 
++
 +        case DH_EVENT_INPUT_SUSPENDED:
 +            return .event(.inputSuspended)
-+
+ 
          case DH_EVENT_DISPLAY_GEOMETRY:
              return try .event(
-                 .displayGeometry(

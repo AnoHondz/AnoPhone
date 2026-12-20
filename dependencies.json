@@ -10,7 +10,7 @@
     },
     "probePatch": {
       "path": "Patches/devicehub-media-diagnostics.patch",
-      "sha256": "14b9357c332578b1239b46cecaa8d3b9e2c6b43e1367d422028edcc6c10fd963",
+      "sha256": "7155d0908a1ede081ed81ffc9c071937bfe3b1cd9862b1b7e7e1cbe12a908327",
       "files": {
         "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": {
           "before": "af3f4f88be05ee72d52458fc3462a8b25dfd83205248576695743bc23dcf3ccc",
