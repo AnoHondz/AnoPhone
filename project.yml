@@ -9,6 +9,9 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 packages:
+  Mixpanel:
+    url: https://github.com/mixpanel/mixpanel-swift.git
+    exactVersion: 7.2.0
   WebRTC:
     url: https://github.com/stasel/WebRTC.git
     exactVersion: 159.0.0
@@ -125,6 +128,7 @@ targets:
       - target: GlideTunnel
         embed: true
       - package: WebRTC
+      - package: Mixpanel
       - package: DeviceHubKit
         product: DeviceHubMedia
       - package: DeviceHubKit

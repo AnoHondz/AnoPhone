@@ -66,6 +66,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     @ObservationIgnored private var callFactory: RTCPeerConnectionFactory?
     private(set) var active = false
     private(set) var connected = false
+    @ObservationIgnored private var recordedFirstPhoneAction = false
     private(set) var message = ""
     private(set) var note: SessionNote?
     private var lastHelp: (text:String, time:Double)?
@@ -417,6 +418,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         activity.end(issue:failureIssue)
         issue = nil
         diagnostics.finish(end)
+        SkyPhoneAnalytics.endSession(end,connected:connected,duration:ProcessInfo.processInfo.systemUptime-origin)
         if let usageAccount { diagnostics.measureEnd(usageAccount) }
         needsUnmute = false
         active = false; connected = false; generation = UUID()
@@ -456,6 +458,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         active = true; message = "Connecting…"; device = session
         frameModel = model
         origin = ProcessInfo.processInfo.systemUptime
+        recordedFirstPhoneAction = false
+        SkyPhoneAnalytics.track(.sessionStarted)
         failedInputs = 0; frameTime = .distantPast; lastAction = .distantPast
         failedLaunches.removeAll()
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
@@ -547,6 +551,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         activity.start()
         diagnostics.connected()
         connected = true
+        SkyPhoneAnalytics.track(.sessionConnected)
         resume(model)
         try Task.checkCancellation()
         var renderer = SkydiveRenderer(width:cursor.width,height:cursor.height)
@@ -1010,6 +1015,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 let outcome: GlideReport.Result = unconfirmed ? .deliveryFailed : (inputs > before ? .accepted : .processed)
                 diagnostics.record(actionKind,outcome,since:began,arrival:arrival,scroll:scrollStep,
                                    link:linkPath,pickupMs:pickupMs,serviceMs:serviceMs)
+                if outcome == .accepted && !recordedFirstPhoneAction {
+                    recordedFirstPhoneAction = true
+                    SkyPhoneAnalytics.track(.firstPhoneAction)
+                }
                 if inputs > before && streaming {
                     activity.performedAction()
                     lastHelp = nil

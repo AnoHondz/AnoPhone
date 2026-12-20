@@ -392,6 +392,9 @@ struct GlideHome: View {
             Text("When you tap Start or run the Start Skydive shortcut, your screen and microphone, including visible notifications, will stream to OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
         }
         .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }
+        .onChange(of:phase,initial:true) { _, phase in
+            if phase == .active { SkyPhoneAnalytics.recordAppOpened() }
+        }
         .onChange(of:phase) { _, phase in
             if phase == .background { reconnect?.cancel(); live.background(true) }
             if phase == .active { account.restoreIfNeeded(); live.background(false) }
@@ -409,6 +412,7 @@ private struct SkydiveSettings: View {
     @AppStorage("skydive.shareConsent.v2") private var consent = false
     @AppStorage("launch.disabled") private var launchDisabled = false
     @AppStorage("launch.alarmRoutine") private var alarmRoutine = false
+    @State private var shareUsageAnalytics = SkyPhoneAnalytics.isEnabled
     @State private var checkingPhone = false
     @State private var screenCheck = ""
     @State private var confirmSignOut = false
@@ -481,6 +485,14 @@ private struct SkydiveSettings: View {
                     }
                 }
                 ReplyPreferences()
+                if SkyPhoneAnalytics.isConfigured {
+                    Section {
+                        Toggle("Share usage analytics",isOn:$shareUsageAnalytics)
+                            .onChange(of:shareUsageAnalytics) { _, enabled in SkyPhoneAnalytics.setEnabled(enabled) }
+                    } footer: {
+                        Text("Share app opens, setup and session outcomes with Mixpanel using a random installation ID. This setting is optional. Screen, audio and conversation content are excluded.")
+                    }
+                }
                 Section {
                     Button { checkingPhone = true } label: {
                         HStack {
