@@ -6,6 +6,7 @@ import Foundation
     private var state = SkydiveAttributes.ContentState()
     private var dispatch = IslandDispatchState()
     private var sessionActive = false
+    private var landscapeDisplay = false
     private weak var trackedAudio: SkydiveAudio?
     private var waveform: Task<Void, Never>?
     private var stateObserver: Task<Void, Never>?
@@ -49,6 +50,15 @@ import Foundation
         dispatch.setBackgrounded(value)
         if !value && sessionActive {
             ensureActive()
+        }
+    }
+
+    func setLandscapeDisplay(_ value: Bool) {
+        guard landscapeDisplay != value else { return }
+        landscapeDisplay = value
+        if value {
+            state.levels = [0, 0, 0, 0, 0]
+            publish()
         }
     }
 
@@ -195,7 +205,7 @@ import Foundation
                 do { try await Task.sleep(for: .milliseconds(40), tolerance: .milliseconds(5), clock: .continuous) } catch { return }
                 guard !Task.isCancelled, let self, let audio, Self.isLive(self.current) else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                guard self.dispatch.canPublishWaveform(
+                guard !self.landscapeDisplay, self.dispatch.canPublishWaveform(
                     now: now,
                     feedback: self.state.feedbackNote,
                     sharingActive: self.state.sharingActive

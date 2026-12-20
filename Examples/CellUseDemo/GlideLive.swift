@@ -765,6 +765,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private func setScreenGeometry(_ geometry: GlideScreenGeometry) {
         screenGeometry = geometry
         let pixels = geometry.displayedPixels
+        activity.setLandscapeDisplay(pixels.width > pixels.height)
         cursor = GlideCursor(width:720,height:2 * Int((360 * Double(pixels.height) / Double(pixels.width)).rounded()))
     }
 
