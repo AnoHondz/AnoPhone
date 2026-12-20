@@ -7,11 +7,16 @@ struct GlideError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct SkydiveAccessDenied: LocalizedError {
+    var errorDescription: String? { "Skydive denied access for this ChatGPT account." }
+}
+
 struct GlideSession: Codable {
     let access: String
     let refresh: String?
     let accountID: String?
     let expires: Date?
+    var skydiveAccessDenied: Bool? = nil
 }
 
 struct SessionVault {
@@ -56,6 +61,7 @@ struct SessionVault {
     private(set) var code = ""
     private(set) var busy = false
     var signedIn: Bool { session != nil }
+    var skydiveAccessDenied: Bool { session?.skydiveAccessDenied == true }
 
     private func post(_ path: String, _ values: [String:String], form: Bool = false) async throws -> [String:Any]? {
         var request = URLRequest(url: URL(string: issuer + path)!, timeoutInterval: 18)
@@ -176,6 +182,7 @@ struct SessionVault {
     }
 
     func answer(_ sdp: String, width: Int, height: Int, pairedLaunchAvailable: Bool) async throws -> String {
+        guard !skydiveAccessDenied else { throw SkydiveAccessDenied() }
         if let current = session, let expiry = current.expires, expiry.timeIntervalSinceNow < 90 {
             try await renew(current)
         }
@@ -207,8 +214,8 @@ struct SessionVault {
         After verifying the drop, use Home to finish editing if needed.
         Verify the final placement, and never move another icon to make room.
         """
-        let session: [String:Any] = ["type":"skydive","computer":computer,"context":"""
-        You control an iPhone in portrait at \(width)x\(height) pixels. Wait for the user's spoken instruction.
+        let sessionPayload: [String:Any] = ["type":"skydive","computer":computer,"context":"""
+        The iPhone screen starts at \(width)x\(height) pixels. Its size and orientation can change when the phone is rotated, opened, or closed. Base each action on the latest image. Wait for the user's spoken instruction.
         You start inside Skydive on its listening screen. Do nothing until the user speaks. Never tap Skydive controls.
         \(launch)
         \(shortcut)
@@ -257,19 +264,30 @@ struct SessionVault {
         An app change, silence or task completion means wait for the next instruction, never hang up.
         Stop actions on sensitive screens or if unsure. Only use hangup if explicitly asked to end the session.
         """]
-        let body: [String:Any] = ["session":session,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]
+        let body: [String:Any] = ["session":sessionPayload,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
         var (data,response) = try await http.data(for:request)
         try Task.checkCancellation()
+        var requestSession = current
         if (response as? HTTPURLResponse)?.statusCode == 401 {
             try await renew(current)
             guard let renewed = self.session else { throw GlideError("Sign in again.") }
+            requestSession = renewed
             request.setValue("Bearer " + renewed.access,forHTTPHeaderField:"Authorization")
             (data,response) = try await http.data(for:request)
             try Task.checkCancellation()
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return try Self.sessionAnswer(from:data,status:status)
+        do {
+            return try Self.sessionAnswer(from:data,status:status)
+        } catch let denial as SkydiveAccessDenied {
+            if session?.access == requestSession.access {
+                requestSession.skydiveAccessDenied = true
+                session = requestSession
+                try? vault.write(requestSession)
+            }
+            throw denial
+        }
     }
 
     static func sessionAnswer(from data: Data, status: Int) throws -> String {
@@ -279,7 +297,7 @@ struct SessionVault {
             throw GlideError("Skydive couldn’t verify your ChatGPT sign-in. Sign out in Settings, then connect ChatGPT again.")
         case 403 where json?["error"] is [String:Any] || json?["detail"] is String:
             // A proxy or access challenge can also return 403 with an HTML page.
-            throw GlideError("Skydive denied access for this ChatGPT account. To use an account with Skydive access, sign out in Settings and connect that account.")
+            throw SkydiveAccessDenied()
         case 429:
             throw GlideError("Skydive is limiting session starts. Try again later.")
         default:

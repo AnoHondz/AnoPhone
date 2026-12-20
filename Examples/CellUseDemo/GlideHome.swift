@@ -31,6 +31,7 @@ struct GlideHome: View {
     @State private var settings = false
     @State private var setup = false
     @State private var authorize = false
+    @State private var confirmAccountSwitch = false
     @State private var page: ApprovalPage?
     @State private var usingCode = false
     @State private var copied = false
@@ -64,6 +65,7 @@ struct GlideHome: View {
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
         if !account.signedIn { return "Talk to your iPhone" }
+        if account.skydiveAccessDenied { return "Skydive access required" }
         return canStart ? "Ready to dive?" : "Connect this iPhone"
     }
     private var subtitle: String {
@@ -75,6 +77,9 @@ struct GlideHome: View {
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
         }
         if !account.signedIn { return "Use your voice to navigate apps." }
+        if account.skydiveAccessDenied {
+            return "This ChatGPT account doesn’t have Skydive access. Connect an account with access to start a session."
+        }
         return canStart ? "Starting a session shares your screen and microphone with OpenAI." : "Set up screen sharing and touch control."
     }
     private var showsReply: Bool {
@@ -85,6 +90,7 @@ struct GlideHome: View {
         if reconnect != nil { return "Cancel" }
         if account.busy { return "Cancel sign-in" }
         if !account.signedIn { return "Connect ChatGPT" }
+        if account.skydiveAccessDenied { return "Switch ChatGPT account" }
         return canStart ? "Start session" : "Set up phone control"
     }
 
@@ -92,24 +98,26 @@ struct GlideHome: View {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
               !share, !inbox.presented, page == nil else { return }
+        account.restoreIfNeeded()
+        guard !account.skydiveAccessDenied else { return }
         if settings {
             settings = false
             problem = "Settings closed. Tap Start session when you’re ready."
             return
         }
-        account.restoreIfNeeded()
         beginSharing()
     }
 
     private func beginSharing() {
         if !account.signedIn { usingCode = false; authorize = true }
+        else if account.skydiveAccessDenied { confirmAccountSwitch = true }
         else if !canStart { setup = true }
         else if shareConsent { startSession() }
         else { share = true }
     }
 
     private func startSession() {
-        guard reconnect == nil, !live.active, account.signedIn else { return }
+        guard reconnect == nil, !live.active, account.signedIn, !account.skydiveAccessDenied else { return }
         problem = ""
         let tap = ProcessInfo.processInfo.systemUptime
         reconnect = Task { @MainActor in
@@ -119,7 +127,8 @@ struct GlideHome: View {
                 let meter = Task { await account.usage() }
                 do { try await model.restorePhone() }
                 catch { meter.cancel(); throw error }
-                guard !Task.isCancelled, phase == .active, !model.backgrounded, account.signedIn else {
+                guard !Task.isCancelled, phase == .active, !model.backgrounded,
+                      account.signedIn, !account.skydiveAccessDenied else {
                     meter.cancel()
                     if !model.closing { await model.stop() }
                     return
@@ -212,10 +221,23 @@ struct GlideHome: View {
                 }
                 let d = min(orbSize,geo.size.width*0.46,geo.size.height*(compact ? 0.15 : 0.25))
                 SkydiveBloom(size:d,listening:live.streaming,
-                             visible:!setup && !settings && page == nil && !share && !authorize)
+                             visible:!setup && !settings && page == nil && !share && !authorize && !confirmAccountSwitch)
                     .scaleEffect(reduceMotion ? 1 : (live.streaming ? 1.055 : (live.active || reconnect != nil ? 0.96 : 1)))
                     .animation(reduceMotion ? nil : .spring(duration:0.45,bounce:0.19),value:live.streaming)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.22),value:live.active || reconnect != nil)
+                    .overlay(alignment:.bottomTrailing) {
+                        if account.skydiveAccessDenied && !live.active {
+                            let badgeSize = d * 0.23
+                            Image(systemName:"xmark")
+                                .font(.system(size:badgeSize * 0.39,weight:.bold))
+                                .foregroundStyle(Color(red:0.48,green:0.27,blue:0.05))
+                                .frame(width:badgeSize,height:badgeSize)
+                                .background(Color(red:1,green:0.93,blue:0.78),in:Circle())
+                                .overlay { Circle().strokeBorder(.white,lineWidth:2) }
+                                .padding([.trailing,.bottom],d * 0.05)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .padding(.vertical,showsReply ? replySpacing : 0)
                 Text(title)
                     .font(showsReply ? .headline : .system(size:30,weight:.bold))
@@ -264,7 +286,7 @@ struct GlideHome: View {
                 }
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
-                    else if !live.message.isEmpty && account.signedIn {
+                    else if !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
                     }
                 }
@@ -278,7 +300,9 @@ struct GlideHome: View {
                         else { beginSharing() }
                     } label: {
                         HStack(spacing:10) {
-                            if reconnect == nil && !account.busy && account.signedIn && canStart {
+                            if account.skydiveAccessDenied {
+                                Image(systemName:"person.crop.circle").font(.title3.weight(.semibold))
+                            } else if reconnect == nil && !account.busy && account.signedIn && canStart {
                                 Image(systemName:"waveform").font(.title3.weight(.semibold))
                             }
                             Text(actionTitle).font(.headline)
@@ -302,7 +326,7 @@ struct GlideHome: View {
                 if live.streaming {
                     Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
-                } else if !live.active && account.signedIn && canStart && reconnect == nil {
+                } else if !live.active && account.signedIn && canStart && reconnect == nil && !account.skydiveAccessDenied {
                     Text("Pause or stop anytime").font(.footnote).foregroundStyle(ink.opacity(0.67))
                         .padding(.top,18)
                 }
@@ -383,6 +407,20 @@ struct GlideHome: View {
             Button("Cancel",role:.cancel) {}
         } message: {
             Text("Sign in on OpenAI’s page. You may see Codex access. This client is unofficial and saves your sign-in in this iPhone’s Keychain until you sign out. Your screen and microphone stay off during sign-in.")
+        }
+        .alert("Switch ChatGPT account?",isPresented:$confirmAccountSwitch) {
+            Button("Sign out",role:.destructive) {
+                do {
+                    try account.logout()
+                    shareConsent = false
+                    problem = ""
+                } catch {
+                    problem = error.localizedDescription
+                }
+            }
+            Button("Cancel",role:.cancel) {}
+        } message: {
+            Text("Sign out of this account, then connect one with Skydive access.")
         }
         .alert("Share screen and microphone?",isPresented:$share) {
             Button("Start listening") { shareConsent = true; startSession() }
