@@ -418,7 +418,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         activity.end(issue:failureIssue)
         issue = nil
         diagnostics.finish(end)
-        SkyPhoneAnalytics.endSession(end,connected:connected,duration:ProcessInfo.processInfo.systemUptime-origin)
+        SkyPhoneAnalytics.endSession(end,connected:connected,firstActionAccepted:recordedFirstPhoneAction,
+                                     duration:ProcessInfo.processInfo.systemUptime-origin)
         if let usageAccount { diagnostics.measureEnd(usageAccount) }
         needsUnmute = false
         active = false; connected = false; generation = UUID()
@@ -551,7 +552,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         activity.start()
         diagnostics.connected()
         connected = true
-        SkyPhoneAnalytics.track(.sessionConnected)
+        SkyPhoneAnalytics.trackSessionMilestone(.sessionConnected,elapsed:ProcessInfo.processInfo.systemUptime-origin)
         resume(model)
         try Task.checkCancellation()
         var renderer = SkydiveRenderer(width:cursor.width,height:cursor.height)
@@ -1017,7 +1018,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                                    link:linkPath,pickupMs:pickupMs,serviceMs:serviceMs)
                 if outcome == .accepted && !recordedFirstPhoneAction {
                     recordedFirstPhoneAction = true
-                    SkyPhoneAnalytics.track(.firstPhoneAction)
+                    SkyPhoneAnalytics.trackSessionMilestone(.firstPhoneAction,elapsed:ProcessInfo.processInfo.systemUptime-origin)
                 }
                 if inputs > before && streaming {
                     activity.performedAction()
