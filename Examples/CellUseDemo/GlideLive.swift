@@ -450,6 +450,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         message = end == .stopped || end == .hangup ? "" : reason
     }
 
+    func clearSessionMessage() {
+        if !active { message = "" }
+    }
+
     func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double) {
         guard !active, model.readyToStream, let session = model.session,
               let geometry = model.latestFrame?.glideGeometry else {
