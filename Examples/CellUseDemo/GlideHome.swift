@@ -30,7 +30,6 @@ struct GlideHome: View {
     @State private var login: Task<Void,Never>?
     @State private var settings = false
     @State private var setup = false
-    @State private var reviewerDemo = false
     @State private var authorize = false
     @State private var page: ApprovalPage?
     @State private var usingCode = false
@@ -92,7 +91,7 @@ struct GlideHome: View {
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
-              !share, !reviewerDemo, !inbox.presented, page == nil else { return }
+              !share, !inbox.presented, page == nil else { return }
         if settings {
             settings = false
             problem = "Settings closed. Tap Start session when you’re ready."
@@ -299,9 +298,6 @@ struct GlideHome: View {
                 if !live.active && !account.busy && !account.signedIn {
                     Button("Sign in with a code instead") { usingCode = true; authorize = true }
                         .font(.subheadline).padding(.top,16)
-                    Button("Reviewer demo") { reviewerDemo = true }
-                        .font(.subheadline).padding(.top,10)
-                        .accessibilityIdentifier("reviewer.open")
                 }
                 if live.streaming {
                     Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
@@ -356,7 +352,6 @@ struct GlideHome: View {
             SkydiveSettings(model:model,account:account,live:live)
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
-        .sheet(isPresented:$reviewerDemo) { ReviewerDemo(model:model) }
         .sheet(isPresented:$setup) {
             NavigationStack {
                 PhoneSetup(model:model)
@@ -420,6 +415,10 @@ private struct SkydiveSettings: View {
     @State private var checkingPhone = false
     @State private var screenCheck = ""
     @State private var confirmSignOut = false
+    @State private var enteringReviewCode = false
+    @State private var incorrectReviewCode = false
+    @State private var reviewCode = ""
+    private let configuredReviewCode = Bundle.main.object(forInfoDictionaryKey: "SkyPhoneReviewCode") as? String ?? ""
 
     private func runPhoneCheck() async {
         defer { checkingPhone = false }
@@ -436,7 +435,7 @@ private struct SkydiveSettings: View {
     @State private var logoutError = false
     @State private var destination: Destination?
     private enum Destination: String, Identifiable {
-        case phone, usage
+        case phone, usage, reviewerDemo
         var id: String { rawValue }
     }
 
@@ -524,6 +523,14 @@ private struct SkydiveSettings: View {
                             .disabled(live.active)
                     }
                 }
+                if !configuredReviewCode.isEmpty && !account.signedIn {
+                    Section("Help") {
+                        Button("Enter review code") {
+                            reviewCode = ""
+                            enteringReviewCode = true
+                        }
+                    }
+                }
                 Section {
                     let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
                     let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
@@ -541,7 +548,24 @@ private struct SkydiveSettings: View {
                 switch item {
                 case .phone: NavigationStack { PhoneSetup(model:model) }
                 case .usage: RunDetails(diagnostics:live.diagnostics,account:account)
+                case .reviewerDemo: ReviewerDemo(model:model)
                 }
+            }
+            .alert("Enter review code",isPresented:$enteringReviewCode) {
+                SecureField("Review code",text:$reviewCode)
+                    .keyboardType(.asciiCapable)
+                Button("Open demo") {
+                    if reviewCode.trimmingCharacters(in:.whitespacesAndNewlines) == configuredReviewCode {
+                        destination = .reviewerDemo
+                    } else {
+                        incorrectReviewCode = true
+                    }
+                    reviewCode = ""
+                }
+                Button("Cancel",role:.cancel) { reviewCode = "" }
+            }
+            .alert("Incorrect review code",isPresented:$incorrectReviewCode) {
+                Button("OK",role:.cancel) {}
             }
             .confirmationDialog("Sign out of Skydive?",isPresented:$confirmSignOut,titleVisibility:.visible) {
                 Button("Sign out",role:.destructive) {
