@@ -185,6 +185,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var device: DeviceSession?
     private var screenGeometry: GlideScreenGeometry?
     private var inputSince = 0.0
+    private var inputRevision: UInt64 = 0
     @ObservationIgnored private let launcher = PairedLauncher()
     private var failedLaunches = Set<QuickLaunch>()
     private var leftApp = false
@@ -470,6 +471,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
         setScreenGeometry(geometry)
         inputSince = 0
+        inputRevision = model.inputRevision
         let id = generation
         feedback = NavigationFeedback()
         diagnostics.start(at:origin,tappedAt:tappedAt)
@@ -578,14 +580,18 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             for await _ in signals {
                 guard !Task.isCancelled else { return }
                 let frame = model.latestFrame
-                if let frame, isFresh(frame), let geometry = frame.glideGeometry, geometry != screenGeometry {
+                let newGeometry = frame.flatMap { isFresh($0) ? $0.glideGeometry : nil }
+                let geometryChanged = newGeometry.map { $0 != screenGeometry } ?? false
+                if inputRevision != model.inputRevision || geometryChanged {
                     cancelContact()
+                    inputRevision = model.inputRevision
                     transition = UUID()
                     inputSince = .infinity
                     frameTime = .distantPast
                     feedback = NavigationFeedback()
                     pacing = ScreenPacing()
-                    setScreenGeometry(geometry)
+                    if let newGeometry { setScreenGeometry(newGeometry) }
+                    else { cursor = GlideCursor(width:cursor.width,height:cursor.height) }
                     renderer = SkydiveRenderer(width:cursor.width,height:cursor.height)
                     frameGate.signal()
                 }
@@ -767,7 +773,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     private func valid(_ frame: RemoteDisplayFrame) -> Bool {
-        guard let geometry = frame.glideGeometry else { return false }
+        guard frameModel?.inputRevision == inputRevision,
+              let geometry = frame.glideGeometry else { return false }
         return geometry == screenGeometry && isFresh(frame)
     }
 

@@ -35,6 +35,7 @@ final class ProbeModel {
     private(set) var closing = false
     private(set) var testing = false
     private(set) var inputReady = false
+    private(set) var inputRevision: UInt64 = 0
     private(set) var initialized = false
     private(set) var backgrounded = false
     @ObservationIgnored private(set) var previousFrameTime = Date.distantPast
@@ -878,6 +879,12 @@ final class ProbeModel {
             message = phase.title
         case .hidReadinessChanged(let readiness):
             inputReady = readiness == .ready
+            if readiness == .unavailable {
+                inputRevision &+= 1
+                latestFrame = nil
+                previousFrameTime = .distantPast
+                liveFrameSignal?.yield(())
+            }
             agentRun?.updateInputReadiness(inputReady)
         case .ended(let error):
             agentRun?.cancel("sessionEnded", notify: false)
