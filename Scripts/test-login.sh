@@ -53,8 +53,15 @@ import Foundation
                 fatalError("Expected session response HTTP \(status) to fail")
             } catch {
                 precondition(error.localizedDescription.hasPrefix(message))
+                precondition((error is SkydiveAccessDenied) == (status == 403 && body.hasPrefix("{")))
             }
         }
+        let legacy = Data(#"{"access":"fixture"}"#.utf8)
+        var stored = try JSONDecoder().decode(GlideSession.self,from:legacy)
+        precondition(stored.skydiveAccessDenied == nil)
+        stored.skydiveAccessDenied = true
+        let roundTrip = try JSONDecoder().decode(GlideSession.self,from:JSONEncoder().encode(stored))
+        precondition(roundTrip.skydiveAccessDenied == true)
         print("Skydive session access response checks passed")
     }
 }
