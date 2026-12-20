@@ -7,17 +7,32 @@ python3 BuildSupport/bootstrap_idevice.py
 out="$PWD/../glide-pairing"
 mkdir -p "$out"/{Rust,Vendor}
 cp -R Scripts BuildSupport "$out/"
-rsync -a --exclude=.git Vendor/idevice/ "$out/Vendor/idevice/"
+rsync -a --delete --exclude=.git Vendor/idevice/ "$out/Vendor/idevice/"
 cp -R Rust/{Cargo.toml,Cargo.lock,DeviceHubFFI} "$out/Rust/"
 cd "$out"
 python3 - "$project_root" <<'PY'
 import hashlib
+import re
+import ssl
 import json
 from pathlib import Path
 import subprocess
 import sys
 
 project = Path(sys.argv[1])
+# Embed only the pinned public Apple Root CA from macOS for gs.apple.com.
+roots = subprocess.check_output([
+    '/usr/bin/security', 'find-certificate', '-a', '-c', 'Apple Root CA', '-p',
+    '/System/Library/Keychains/SystemRootCertificates.keychain',
+], text=True)
+for pem in re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', roots, re.S):
+    der = ssl.PEM_cert_to_DER_cert(pem)
+    if hashlib.sha256(der).hexdigest() == 'b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024':
+        Path('Vendor/idevice/idevice/src/apple-root.der').write_bytes(der)
+        break
+else:
+    raise SystemExit('Pinned Apple Root CA missing from macOS system roots.')
+
 lock = Path('Rust/Cargo.lock')
 lock_spec = json.loads((project / 'dependencies.json').read_text())['deviceHub']['rustLockPatch']
 lock_patch = project / lock_spec['path']
@@ -79,5 +94,9 @@ s=p.read_text().replace('python3 "$REPOSITORY_ROOT/BuildSupport/bootstrap_idevic
 p.write_text(s)
 PY
 python3 ../../Scripts/enable-quick-launch.py
+# Backport iOS 27 Cryptex1 support only in the disposable build tree.
+mkdir -p Vendor/idevice/idevice/src/services/cryptexd
+patch --batch --forward -F 0 -p1 < "$project_root/Patches/idevice-cryptex.patch"
+cp "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
 bash Scripts/build-protocol-xcframework.sh
 rsync -a Rust/Artifacts/DeviceHubFFI.xcframework/ ../devicehub/Rust/Artifacts/DeviceHubFFI.xcframework/

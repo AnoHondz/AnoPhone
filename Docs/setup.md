@@ -38,9 +38,8 @@ Preparing developer services for screen and touch is a separate step.
    Xcode 27. The external-tunnel demo supports free-account signing; renewal
    follows your signing tool's requirements.
 2. Enable Developer Mode and grant local-network permission.
-3. Prepare the matching personalized developer image/services, then pair the
-   app with the phone using the steps below. Installing the app alone does not
-   prepare these services.
+3. Pair the app with the phone. If prompted, choose **Prepare iPhone** or
+   use Xcode as described below.
 4. Configure LocalDevVPN for the released demo. For your own app, the
    [embedded tunnel](embedded-tunnel.md) replaces the separate VPN installation.
 
@@ -92,11 +91,32 @@ task identifier in Info.plist matches your chosen bundle identifier plus `.probe
 
 ## Prepare developer services
 
-Use Xcode's device preparation with a version supporting your iOS release.
-The Windows development setup used pymobiledevice3 to install the matching
-personalized Cryptex1 developer image. That is a separate preparation step and
-is OS/tool-version dependent; consult its [upstream documentation](https://github.com/doronz88/pymobiledevice3).
-Complete device preparation before starting a native session.
+After pairing, SkyPhone checks Developer Mode and the developer image on the
+authenticated phone. If the image is absent and the phone supports Cryptex1
+installation, tap **Prepare iPhone**. Keep the phone unlocked and the app open.
+Allow about two minutes on Wi-Fi.
+
+This experimental option downloads about 21 MB from a pinned GitHub mirror
+of Apple's iOS developer image (27C47). The app verifies the size and SHA-256
+of all five files before asking Apple to personalize the image over HTTPS.
+The Apple request includes device identifiers and a fresh nonce. The image
+stays in memory during transfer. The phone verifies and installs the signed
+image. SkyPhone checks the installed list and rediscovers screen and input
+services before proceeding. Each attempt requires a tap for the selected phone.
+
+SkyPhone never removes an existing image. If preparation fails or the installed
+image is incompatible, connect the phone to a Mac, open a version of Xcode
+that supports the phone's OS, wait for device preparation, then check again.
+
+### Verifying changes
+
+After running `Scripts/build-glide-pairing.sh`, run the transport tests with
+`cargo test --manifest-path .build/glide-pairing/Rust/Cargo.toml --locked --lib`.
+Append `download_and_parse -- --ignored` to check the live download without
+contacting Apple or installing anything. For end-to-end verification use a
+paired iOS 27 phone without an image. Confirm the prompt appears, cancel
+once, retry, and verify a fresh screen frame and a tap in the reviewer demo.
+Reconnect to confirm that preparation is skipped.
 
 ## Pair and connect
 
