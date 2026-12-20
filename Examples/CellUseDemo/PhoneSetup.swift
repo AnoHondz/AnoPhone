@@ -169,9 +169,11 @@ struct PhoneSetup: View {
             }
         case .pair, .pairing:
             if let code = model.pairingCode, stage == .pairing {
-                Text(code).font(.system(size:40,weight:.bold,design:.monospaced))
+                Text(verbatim:code)
+                    .font(.system(size:40,weight:.bold,design:.monospaced))
                     .tracking(4).minimumScaleFactor(0.65).lineLimit(1)
-                    .foregroundStyle(.blue).privacySensitive().card()
+                    .foregroundStyle(.blue)
+                    .card()
             }
             DisclosureGroup("Show me how", isExpanded: $showPairingSteps) {
                 VStack(spacing:18) {
