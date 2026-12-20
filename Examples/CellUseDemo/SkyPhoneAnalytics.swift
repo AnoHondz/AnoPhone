@@ -15,6 +15,11 @@ enum SkyPhoneAnalytics {
     private static let preferenceKey = "skyphone.shareUsageAnalytics"
     private static let token = Bundle.main.object(forInfoDictionaryKey: "SkyPhoneMixpanelToken") as? String ?? ""
     private static let region = Bundle.main.object(forInfoDictionaryKey: "SkyPhoneMixpanelRegion") as? String ?? ""
+    #if targetEnvironment(simulator)
+    private static let runtime = "simulator"
+    #else
+    private static let runtime = "device"
+    #endif
     private static let servers = [
         "US": "https://api.mixpanel.com",
         "EU": "https://api-eu.mixpanel.com",
@@ -47,22 +52,27 @@ enum SkyPhoneAnalytics {
     static func recordAppOpened() {
         guard isConfigured, isEnabled, !recordedOpen else { return }
         recordedOpen = true
-        track(.appOpened)
+        send(.appOpened, flush: true)
     }
 
     static func track(_ event: Event) {
         send(event)
     }
 
-    static func endSession(_ end: GlideReport.End, connected: Bool, duration: TimeInterval) {
+    static func trackSessionMilestone(_ event: Event, elapsed: TimeInterval) {
+        send(event, properties: ["elapsed_seconds": elapsed])
+    }
+
+    static func endSession(_ end: GlideReport.End, connected: Bool, firstActionAccepted: Bool, duration: TimeInterval) {
         send(.sessionEnded, properties: [
             "end_reason": end.rawValue,
             "connected": connected,
+            "first_action_accepted": firstActionAccepted,
             "duration_seconds": Int(duration.rounded())
-        ])
+        ], flush: true)
     }
 
-    private static func send(_ event: Event, properties: Properties? = nil) {
+    private static func send(_ event: Event, properties: Properties = [:], flush: Bool = false) {
         guard isEnabled, isConfigured, let server = servers[region] else { return }
         let instance: MixpanelInstance
         if let client {
@@ -70,6 +80,7 @@ enum SkyPhoneAnalytics {
         } else {
             instance = Mixpanel.initialize(options: MixpanelOptions(
                 token: token,
+                flushInterval: 15,
                 trackAutomaticEvents: false,
                 useUniqueDistinctId: false,
                 serverURL: server,
@@ -83,6 +94,9 @@ enum SkyPhoneAnalytics {
             if instance.hasOptedOutTracking() { instance.optInTracking() }
             client = instance
         }
-        instance.track(event: event.rawValue, properties: properties)
+        var eventProperties = properties
+        eventProperties["runtime"] = runtime
+        instance.track(event: event.rawValue, properties: eventProperties)
+        if flush { instance.flush() }
     }
 }
