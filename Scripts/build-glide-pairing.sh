@@ -7,7 +7,7 @@ python3 BuildSupport/bootstrap_idevice.py
 out="$PWD/../glide-pairing"
 mkdir -p "$out"/{Rust,Vendor}
 cp -R Scripts BuildSupport "$out/"
-rsync -a --delete --exclude=.git Vendor/idevice/ "$out/Vendor/idevice/"
+rsync -ac --delete --exclude=.git Vendor/idevice/ "$out/Vendor/idevice/"
 cp -R Rust/{Cargo.toml,Cargo.lock,DeviceHubFFI} "$out/Rust/"
 cd "$out"
 python3 - "$project_root" <<'PY'
