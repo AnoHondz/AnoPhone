@@ -275,6 +275,7 @@ struct PhoneSetup: View {
         }
         do {
             try await model.waitForPhone(selected)
+            if !returning { SkyPhoneAnalytics.track(.setupCompleted) }
             returning = true
             stage = .ready
             return
