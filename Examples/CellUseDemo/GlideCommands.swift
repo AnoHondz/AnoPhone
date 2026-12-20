@@ -195,9 +195,17 @@ struct NavigationFeedback {
         self.vertical = vertical
     }
 
+    // A confirmed switch transition can use the first new image. Ordinary
+    // taps still require two post-lift frames to exclude in-flight captures.
+    private static let switchDelay = 0.080
+    private static let tapDelay = 0.095
+
     func canSample(previous: Date, frame: Date) -> Bool {
         guard let pending else { return true }
-        if vertical || (tap && target != nil) {
+        if tap && target != nil {
+            return frame > previous && frame.timeIntervalSince(pending) >= Self.switchDelay
+        }
+        if vertical {
             return frame > previous && frame.timeIntervalSince(pending) >= 0.12
         }
         return ready(previous:previous,frame:frame)
@@ -205,8 +213,8 @@ struct NavigationFeedback {
 
     func ready(previous: Date, frame: Date, switchChanged: Bool = false) -> Bool {
         guard let pending else { return true }
-        if tap, target != nil, switchChanged, frame > previous, frame.timeIntervalSince(pending) >= 0.12 { return true }
-        let minimum = tap ? 0.12 : (vertical ? 0.24 : 0.35)
+        if tap, target != nil, switchChanged, frame > previous, frame.timeIntervalSince(pending) >= Self.switchDelay { return true }
+        let minimum = tap ? Self.tapDelay : (vertical ? 0.24 : 0.35)
         return previous > pending && frame > previous && frame.timeIntervalSince(pending) >= minimum
     }
 

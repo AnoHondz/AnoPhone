@@ -49,10 +49,13 @@ public enum PhoneInputEvent: Sendable, Equatable {
                     try await send(.touch(x: endX, y: endY, phase: .ended))
                 }
             case let .typeText(text):
+                // The native command returns on enqueue, before the 15 ms
+                // key hold finishes. Allow release time even on the last key
+                // so consecutive text commands use the same pacing.
                 for character in text {
                     try check()
                     try await send(.character(character))
-                    try await sleep(0.06)
+                    try await sleep(0.020)
                 }
             case .wait, .finish: throw Failure.invalidAction
             }

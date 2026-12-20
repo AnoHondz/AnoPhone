@@ -12,6 +12,7 @@ struct PhoneSetup: View {
     @State private var stage: Stage = .welcome
     @State private var work: Task<Void,Never>?
     @State private var issue = ""
+    @State private var showPairingSteps = false
     @State private var openSettings = false
     @State private var retryPair = false
     @State private var tools = false
@@ -44,11 +45,11 @@ struct PhoneSetup: View {
         switch stage {
         case .welcome: return returning ? "Skydive will use your saved pairing. Keep your iPhone unlocked and Wi-Fi on." : "Skydive needs a local connection to see your screen and tap for you. You choose when to share with OpenAI."
         case .starting: return "Allow the requests from iOS. You may need to enter your iPhone passcode."
-        case .pair: return "You’ll make a quick visit to Settings. Read the steps first so you know where to go."
+        case .pair: return "Start pairing to get a six-digit code. You’ll enter it in Settings under Privacy & Security → Developer Mode."
         case .pairing:
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : "Remember these digits before you switch to Settings. Only enter them on this iPhone."
         case .choose: return "Choose only the iPhone you’re holding."
-        case .finding: return "Keep Wi-Fi on and hold your phone upright. Skydive is checking the screen and touch controls."
+        case .finding: return "Keep Wi-Fi on. Skydive is checking the screen and touch controls."
         case .ready: return "Your iPhone is connected. Screen sharing with OpenAI starts only when you start a live session."
         case .failed: return issue
         }
@@ -152,10 +153,12 @@ struct PhoneSetup: View {
                     .tracking(4).minimumScaleFactor(0.65).lineLimit(1)
                     .foregroundStyle(.blue).privacySensitive().card()
             }
-            VStack(spacing:18) {
-                item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode.")
-                item("2.circle.fill","Tap Pair with Skydive","If asked, enter your iPhone passcode first.")
-                item("3.circle.fill","Enter Skydive’s six digits","Return to Skydive after pairing. If you forget the code, switch back here to read it again.")
+            DisclosureGroup("Show me how", isExpanded: $showPairingSteps) {
+                VStack(spacing:18) {
+                    item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode.")
+                    item("2.circle.fill","Tap Pair with Skydive","If asked, enter your iPhone passcode first.")
+                    item("3.circle.fill","Enter Skydive’s six digits","Return to Skydive after pairing. If you forget the code, switch back here to read it again.")
+                }.padding(.top,16)
             }.card()
             if stage == .pairing && model.pairingCode != nil {
                 Button("Restart pairing") {

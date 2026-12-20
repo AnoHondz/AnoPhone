@@ -15,6 +15,11 @@ private struct ApprovalBrowser: UIViewControllerRepresentable {
     func updateUIViewController(_ controller:SFSafariViewController,context:Context) {}
 }
 
+private struct PresentedReply: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
 struct GlideHome: View {
     @State private var model = ProbeModel()
     @State private var account = GlideAccount()
@@ -25,6 +30,7 @@ struct GlideHome: View {
     @State private var login: Task<Void,Never>?
     @State private var settings = false
     @State private var setup = false
+    @State private var reviewerDemo = false
     @State private var authorize = false
     @State private var page: ApprovalPage?
     @State private var usingCode = false
@@ -32,7 +38,7 @@ struct GlideHome: View {
     @AppStorage("skydive.shareConsent.v2") private var shareConsent = false
     @State private var share = false
     @State private var problem = ""
-    @State private var showReply = false
+    @State private var expandedReply: PresentedReply?
     @State private var inbox = ReplyInbox.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -72,9 +78,12 @@ struct GlideHome: View {
         if !account.signedIn { return "Use your voice to navigate apps." }
         return canStart ? "Starting a session shares your screen and microphone with OpenAI." : "Set up screen sharing and touch control."
     }
+    private var showsReply: Bool {
+        live.active && live.note != nil && live.issue == nil && !live.quietInput && !live.paused
+    }
+
     private var actionTitle: String {
         if reconnect != nil { return "Cancel" }
-        if live.active { return "Stop session" }
         if account.busy { return "Cancel sign-in" }
         if !account.signedIn { return "Connect ChatGPT" }
         return canStart ? "Start session" : "Set up phone control"
@@ -83,7 +92,7 @@ struct GlideHome: View {
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
-              !share, !inbox.presented, page == nil else { return }
+              !share, !reviewerDemo, !inbox.presented, page == nil else { return }
         if settings {
             settings = false
             problem = "Settings closed. Tap Start session when you’re ready."
@@ -123,7 +132,6 @@ struct GlideHome: View {
                 case .pairing, .choose: setup = true
                 case .tunnel: problem = "Skydive couldn’t start its local VPN. Check for another active VPN and try again."
                 case .network: problem = "Check Wi-Fi and Skydive’s Local Network permission, then try again."
-                case .portrait: problem = "Hold your iPhone upright and tap Start again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
                 default:
                     switch model.lastFailure {
@@ -138,9 +146,50 @@ struct GlideHome: View {
         }
     }
 
+    private func openLiveReply() {
+        if let note = live.note {
+            if let saved = inbox.items.first, saved.note == note { inbox.open(saved.id) }
+            else { expandedReply = PresentedReply(text:note.text) }
+        } else {
+            inbox.open(inbox.items.first?.id)
+        }
+    }
+
+    private var sessionControls: some View {
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:10)) : AnyLayout(HStackLayout(spacing:10))
+        return layout {
+            if live.connected {
+                Button {
+                    if live.paused { live.resumeFromButton(model) } else { live.pause() }
+                } label: {
+                    Label(live.needsUnmute ? "Unmute and resume" : live.paused ? "Resume" : "Pause",
+                          systemImage:live.paused ? "play.fill" : "pause.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal,20).padding(.vertical,10)
+                        .frame(minWidth:100,minHeight:46)
+                        .background(blue.opacity(0.08),in:Capsule())
+                        .contentShape(Capsule())
+                }
+            }
+            Button {
+                live.stop()
+            } label: {
+                Label("Stop",systemImage:"stop.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal,20).padding(.vertical,10)
+                    .frame(minWidth:100,minHeight:46)
+                    .background(blue.opacity(0.08),in:Capsule())
+                    .contentShape(Capsule())
+            }
+            .accessibilityLabel("Stop session")
+        }
+        .buttonStyle(.plain)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
+            let replySpacing = compact ? 20.0 : min(56,geo.size.height * 0.07)
             let content = VStack(spacing:0) {
                 HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("Skydive") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
@@ -153,34 +202,54 @@ struct GlideHome: View {
                     }
                     .overlay(alignment:.topTrailing) {
                         Button { settings = true } label: {
-                            Image(systemName:"gearshape").font(.title3).padding(12)
+                            Image(systemName:"gearshape").font(.title3)
+                                .frame(width:44,height:44)
+                                .contentShape(Rectangle())
                         }.accessibilityLabel("Settings")
-                        .padding(.top,14).disabled(live.active || account.busy || reconnect != nil)
+                        .padding(.top,14).disabled(account.busy || reconnect != nil)
                     }
-                Spacer(minLength:compact ? 12 : 30)
+                if !showsReply {
+                    Spacer(minLength:compact ? 12 : 30)
+                }
                 let d = min(orbSize,geo.size.width*0.46,geo.size.height*(compact ? 0.15 : 0.25))
                 SkydiveBloom(size:d,listening:live.streaming,
                              visible:!setup && !settings && page == nil && !share && !authorize)
                     .scaleEffect(reduceMotion ? 1 : (live.streaming ? 1.055 : (live.active || reconnect != nil ? 0.96 : 1)))
                     .animation(reduceMotion ? nil : .spring(duration:0.45,bounce:0.19),value:live.streaming)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.22),value:live.active || reconnect != nil)
-                Text(title).font(.system(size:30,weight:.bold)).tracking(-0.9).padding(.top,compact ? 16 : 40)
+                    .padding(.vertical,showsReply ? replySpacing : 0)
+                Text(title)
+                    .font(showsReply ? .headline : .system(size:30,weight:.bold))
+                    .tracking(showsReply ? 0 : -0.9)
+                    .frame(maxWidth:showsReply ? 320 : nil,alignment:showsReply ? .leading : .center)
+                    .padding(.top,showsReply ? 0 : compact ? 16 : 40)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.2),value:title)
-                Text(verbatim:subtitle)
-                    .lineLimit(live.note == nil ? nil : 3)
-                    .privacySensitive(live.note != nil)
+                let subtitleText = Text(verbatim:subtitle)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.2),value:subtitle)
                     .font(.body).lineSpacing(3).foregroundStyle(ink.opacity(0.73))
-                    .frame(maxWidth:320).fixedSize(horizontal:false,vertical:true).padding(.top,12)
-                if live.note != nil && !live.quietInput {
-                    Button("Read full message") {
-                        if let saved = inbox.items.first, saved.note == live.note { inbox.open(saved.id) }
-                        else { showReply = true }
+                    .multilineTextAlignment(showsReply ? .leading : .center)
+                    .frame(maxWidth:320,alignment:showsReply ? .leading : .center)
+                    .fixedSize(horizontal:false,vertical:true)
+                Group {
+                    if showsReply {
+                        let reply = subtitleText
+                            .privacySensitive()
+                            .accessibilityIdentifier("session-reply")
+                        if textSize.isAccessibilitySize {
+                            reply
+                        } else {
+                            ViewThatFits(in:.vertical) {
+                                reply
+                                ScrollView { reply }.frame(maxWidth:320)
+                            }
+                            .frame(maxHeight:geo.size.height * 0.26)
+                        }
+                    } else {
+                        subtitleText
                     }
-                        .font(.subheadline.weight(.medium)).padding(.top,8)
-                }
+                }.padding(.top,12)
                 if !account.code.isEmpty {
                     Text(account.code).font(.title2.monospaced().bold()).privacySensitive().padding(.vertical,14)
                     Button {
@@ -194,15 +263,6 @@ struct GlideHome: View {
                 } else if account.busy {
                     ProgressView().padding(.top,16)
                 }
-                if live.connected {
-                    Button {
-                        if live.paused { live.resumeFromButton(model) } else { live.pause() }
-                    } label: {
-                        Label(live.needsUnmute ? "Unmute and resume" : live.paused ? "Resume" : "Pause",systemImage:live.paused ? "play.fill" : "pause.fill")
-                            .font(.subheadline.weight(.semibold)).padding(.horizontal,20).frame(minHeight:46)
-                            .background(.white.opacity(0.85),in:Capsule())
-                    }.buttonStyle(.plain).padding(.top,22)
-                }
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
                     else if !live.message.isEmpty && account.signedIn {
@@ -210,36 +270,38 @@ struct GlideHome: View {
                     }
                 }
                 Spacer(minLength:compact ? 16 : 40)
-                Button {
-                    if let reconnect { reconnect.cancel() }
-                    else if live.active { live.stop() }
-                    else if account.busy { login?.cancel() }
-                    else { beginSharing() }
-                } label: {
-                    HStack(spacing:10) {
-                        if live.active { Image(systemName:"stop.fill") }
-                        else if reconnect == nil && !account.busy && account.signedIn && canStart {
-                            Image(systemName:"waveform").font(.title3.weight(.semibold))
+                if live.active {
+                    sessionControls
+                } else {
+                    Button {
+                        if let reconnect { reconnect.cancel() }
+                        else if account.busy { login?.cancel() }
+                        else { beginSharing() }
+                    } label: {
+                        HStack(spacing:10) {
+                            if reconnect == nil && !account.busy && account.signedIn && canStart {
+                                Image(systemName:"waveform").font(.title3.weight(.semibold))
+                            }
+                            Text(actionTitle).font(.headline)
                         }
-                        Text(actionTitle).font(.headline)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal,20).padding(.vertical,15)
-                    .frame(maxWidth:.infinity,minHeight:60)
-                    .background {
-                        Capsule().fill(LinearGradient(colors:live.active
-                            ? [Color(red:0.85,green:0.17,blue:0.23),Color(red:0.72,green:0.08,blue:0.17)]
-                            : [Color(red:0.07,green:0.42,blue:0.92),blue,Color(red:0.18,green:0.23,blue:0.78)],
-                            startPoint:.topLeading,endPoint:.bottomTrailing))
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.24),lineWidth:1))
-                            .shadow(color:(live.active ? Color.red : blue).opacity(0.20),radius:14,y:7)
-                    }
-                    .contentShape(Capsule())
-                }.buttonStyle(.plain).frame(maxWidth:380)
-                    .animation(reduceMotion ? nil : .easeInOut(duration:0.24),value:live.active)
-                if !account.busy && !account.signedIn {
+                        .foregroundStyle(.white)
+                        .padding(.horizontal,20).padding(.vertical,15)
+                        .frame(maxWidth:.infinity,minHeight:60)
+                        .background {
+                            Capsule().fill(LinearGradient(colors:[Color(red:0.07,green:0.42,blue:0.92),blue,Color(red:0.18,green:0.23,blue:0.78)],
+                                startPoint:.topLeading,endPoint:.bottomTrailing))
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.24),lineWidth:1))
+                                .shadow(color:blue.opacity(0.20),radius:14,y:7)
+                        }
+                        .contentShape(Capsule())
+                    }.buttonStyle(.plain).frame(maxWidth:380)
+                }
+                if !live.active && !account.busy && !account.signedIn {
                     Button("Sign in with a code instead") { usingCode = true; authorize = true }
                         .font(.subheadline).padding(.top,16)
+                    Button("Reviewer demo") { reviewerDemo = true }
+                        .font(.subheadline).padding(.top,10)
+                        .accessibilityIdentifier("reviewer.open")
                 }
                 if live.streaming {
                     Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
@@ -262,27 +324,35 @@ struct GlideHome: View {
         .preferredColorScheme(.light)
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
-        .onChange(of:live.note) { _, note in if note == nil { showReply = false } }
+        .onOpenURL { url in
+            if url == SkydiveAttributes.replyURL { openLiveReply() }
+        }
         .onChange(of:account.signedIn) { _, signedIn in
             if !signedIn { inbox.presented = false; inbox.clear() }
         }
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
-        .sheet(isPresented:$showReply) {
+        .sheet(item:$expandedReply) { reply in
             NavigationStack {
                 ScrollView {
-                    Text(verbatim:live.note?.text ?? "").privacySensitive()
+                    Text(verbatim:reply.text).privacySensitive().multilineTextAlignment(.leading)
                         .frame(maxWidth:.infinity,alignment:.leading).padding()
                 }.navigationTitle("Skydive").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { showReply = false } }
+                    .toolbar { Button("Done") { expandedReply = nil } }
                     .safeAreaInset(edge:.bottom) {
-                        Button("Stop session",role:.destructive) { live.stop() }.padding()
+                        if live.active {
+                            Button("Stop session") {
+                                live.stop()
+                                expandedReply = nil
+                            }.padding()
+                        }
                     }
             }.presentationDetents([.medium,.large])
         }
         .sheet(isPresented:$settings) {
-            SkydiveSettings(model:model,account:account,diagnostics:live.diagnostics)
+            SkydiveSettings(model:model,account:account,live:live)
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
+        .sheet(isPresented:$reviewerDemo) { ReviewerDemo(model:model) }
         .sheet(isPresented:$setup) {
             NavigationStack {
                 PhoneSetup(model:model)
@@ -334,7 +404,7 @@ struct GlideHome: View {
 private struct SkydiveSettings: View {
     let model: ProbeModel
     let account: GlideAccount
-    let diagnostics: GlideDiagnostics
+    let live: GlideLive
     @Environment(\.dismiss) private var dismiss
     @AppStorage("skydive.shareConsent.v2") private var consent = false
     @AppStorage("launch.disabled") private var launchDisabled = false
@@ -365,10 +435,15 @@ private struct SkydiveSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                if live.streaming {
+                    Section {
+                        Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
+                    }
+                }
                 Section {
                     Button { destination = .phone } label: {
                         Label("Phone control",systemImage:"iphone")
-                    }
+                    }.disabled(live.active)
                     NavigationLink {
                         Form {
                             Section("Set up the Action Button") {
@@ -386,9 +461,13 @@ private struct SkydiveSettings: View {
                     }
                     NavigationLink { MicrophoneCheck() } label: {
                         Label("Test microphone",systemImage:"mic")
-                    }
+                    }.disabled(live.active)
                     Button { destination = .usage } label: {
                         Label("Usage & history",systemImage:"chart.bar")
+                    }
+                } footer: {
+                    if live.active {
+                        Text("Stop the session to use phone control, run device tests, or sign out.")
                     }
                 }
                 Section {
@@ -409,7 +488,7 @@ private struct SkydiveSettings: View {
                             Spacer()
                             if checkingPhone { ProgressView() }
                         }
-                    }
+                    }.disabled(live.active)
                     if !screenCheck.isEmpty {
                         Label(screenCheck,systemImage:"iphone").font(.subheadline)
                     }
@@ -426,6 +505,7 @@ private struct SkydiveSettings: View {
                     }
                     Section {
                         Button("Sign out",role:.destructive) { confirmSignOut = true }
+                            .disabled(live.active)
                     }
                 }
                 Section {
@@ -444,7 +524,7 @@ private struct SkydiveSettings: View {
             .sheet(item:$destination) { item in
                 switch item {
                 case .phone: NavigationStack { PhoneSetup(model:model) }
-                case .usage: RunDetails(diagnostics:diagnostics,account:account)
+                case .usage: RunDetails(diagnostics:live.diagnostics,account:account)
                 }
             }
             .confirmationDialog("Sign out of Skydive?",isPresented:$confirmSignOut,titleVisibility:.visible) {

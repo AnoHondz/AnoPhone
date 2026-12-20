@@ -53,9 +53,7 @@ precondition(QuickLaunch.routineURL.absoluteString == "shortcuts://run-shortcut?
 print("App link routes, opt-in, foreground, retry and reply isolation passed")
 let answer = SessionNote.ink(ink)!
 precondition(answer.text == "Meet at 3." && answer.kind == .reply)
-precondition(answer.islandText == "Meet at 3.")
 precondition(!SessionNote(.done,"Done")!.needsAlert)
-precondition(SessionNote(.reply,"A longer answer")!.islandText == "A longer …")
 for (name,app) in [("spotify",QuickLaunch.spotify),("clock",.clock),("maps",.maps)] {
     let token = "[[skydive:\(name)]]"
     let cmd = ["type":"computer.text","text":token]
@@ -198,6 +196,13 @@ feedback.published(at:8.1)
 precondition(!feedback.accepts(arrival:8,kind:"computer.click"))
 precondition(feedback.accepts(arrival:8.2,kind:"computer.click"))
 feedback.began(at:lift,tap:true,target:CGPoint(x:0.9,y:0.5))
+precondition(!feedback.canSample(previous:lift-0.1,frame:lift+0.075))
+precondition(feedback.canSample(previous:lift-0.1,frame:lift+0.085))
+precondition(feedback.ready(previous:lift-0.1,frame:lift+0.085,switchChanged:true))
+precondition(!feedback.ready(previous:lift+0.01,frame:lift+0.085))
+precondition(feedback.ready(previous:lift+0.01,frame:lift+0.10))
+precondition(!feedback.ready(previous:lift+0.10,frame:lift+0.10,switchChanged:true))
+precondition(!feedback.accepts(arrival:10,kind:"computer.click"))
 precondition(!feedback.ready(previous:lift-0.1,frame:lift+0.19))
 precondition(feedback.ready(previous:lift-0.1,frame:lift+0.19,switchChanged:true))
 precondition(!feedback.ready(previous:lift-0.1,frame:lift+0.05,switchChanged:true))
