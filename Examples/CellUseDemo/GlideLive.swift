@@ -1032,7 +1032,6 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     SkyPhoneAnalytics.trackSessionMilestone(.firstPhoneAction,elapsed:ProcessInfo.processInfo.systemUptime-origin)
                 }
                 if inputs > before && streaming {
-                    activity.performedAction()
                     lastHelp = nil
                     if note?.kind == .help || note?.kind == .done { display(nil) }
                 }

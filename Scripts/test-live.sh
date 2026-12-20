@@ -306,7 +306,6 @@ precondition(wavePlan.startLoop && !dispatch.canPublishWaveform(now:10.04,feedba
 let replyPlan = dispatch.enqueueReply(replyNote,hidden:false,now:10.05)
 precondition(replyPlan.preemptNonAlert && replyPlan.startLoop && replyPlan.generation != wavePlan.generation)
 precondition(!dispatch.canPublishWaveform(now:10.06,feedback:replyNote,sharingActive:true))
-precondition(!dispatch.canPublishActionTurn(now:10.06,feedback:replyNote))
 let secondQueued = dispatch.enqueueReply(helpNote,hidden:false,now:10.06)
 precondition(!secondQueued.preemptNonAlert && !secondQueued.startLoop)
 precondition(dispatch.takeNextReply()?.note == helpNote)

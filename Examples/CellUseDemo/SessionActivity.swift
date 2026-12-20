@@ -152,8 +152,6 @@ import Foundation
             waveform?.cancel()
             waveform = nil
         }
-        if case .feedback(let note) = phase, note.kind == .progress { /* Keep the badge steady. */ }
-        else { state.turns += 1 }
         publish()
     }
 
@@ -173,7 +171,7 @@ import Foundation
         guard let current, Self.isLive(current) else { return false }
         state.phase = .feedback(note)
         state.levels = [0, 0, 0, 0, 0]
-        state.turns += 1
+        if note.kind == .reply { state.turns += 1 }
         let now = ProcessInfo.processInfo.systemUptime
         let plan = dispatch.enqueueReply(note, hidden: hidden, now: now)
         if plan.preemptNonAlert {
@@ -213,14 +211,6 @@ import Foundation
                 self.publish()
             }
         }
-    }
-
-    func performedAction() {
-        guard Self.isLive(current), state.sharingActive else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard dispatch.canPublishActionTurn(now: now, feedback: state.feedbackNote) else { return }
-        state.turns += 1
-        publish()
     }
 
     private func publish() {

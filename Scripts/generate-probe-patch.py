@@ -672,13 +672,14 @@ change('Rust/DeviceHubFFI/src/protocol.rs', [
 ''',
      '''    )?;
     let mut screenshot_client = open_screenshot_service(readiness, provider, handshake).await?;
-    let (screenshot, dimensions) = read_screenshot(&mut screenshot_client).await?;
+    let (screenshot, dimensions) = read_screenshot(&mut screenshot_client, None).await?;
     emitter.screenshot(screenshot, dimensions)?;
     Ok(dimensions)
 }
 
 async fn read_screenshot(
     screenshot_client: &mut ScreenCaptureServiceClient<Box<dyn idevice::ReadWrite>>,
+    display_id: Option<&str>,
 ) -> Result<(Vec<u8>, crate::png::PngDimensions), PublicFailure> {
     let screenshot = stage(
         SCREENSHOT_TIMEOUT,
@@ -696,6 +697,8 @@ async fn read_screenshot(
 }
 
 '''),
+    ('screenshot_client.take_screenshot(None, ImageFormat::Png)',
+     'screenshot_client.take_screenshot(display_id, ImageFormat::Png)'),
 ])
 
 change('Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift', [
