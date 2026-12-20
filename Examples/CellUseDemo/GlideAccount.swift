@@ -269,10 +269,26 @@ struct SessionVault {
             try Task.checkCancellation()
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return try Self.sessionAnswer(from:data,status:status)
+    }
+
+    static func sessionAnswer(from data: Data, status: Int) throws -> String {
+        let json = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
+        switch status {
+        case 401:
+            throw GlideError("Skydive couldn’t verify your ChatGPT sign-in. Sign out in Settings, then connect ChatGPT again.")
+        case 403 where json?["error"] is [String:Any] || json?["detail"] is String:
+            // A proxy or access challenge can also return 403 with an HTML page.
+            throw GlideError("Skydive denied access for this ChatGPT account. To use an account with Skydive access, sign out in Settings and connect that account.")
+        case 429:
+            throw GlideError("Skydive is limiting session starts. Try again later.")
+        default:
+            break
+        }
         guard status == 200 || status == 201,
-              let json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
-              let transport = json["transport"] as? [String:Any], let answer = transport["sdp"] as? String else {
-            throw GlideError("Skydive declined the session (HTTP \(status)). Check access and usage limits. The unofficial protocol may have changed.")
+              let transport = json?["transport"] as? [String:Any],
+              let answer = transport["sdp"] as? String, !answer.isEmpty else {
+            throw GlideError("Skydive couldn’t start the session (HTTP \(status)). Try again later.")
         }
         return answer
     }
