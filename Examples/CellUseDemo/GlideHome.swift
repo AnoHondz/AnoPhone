@@ -25,6 +25,7 @@ struct GlideHome: View {
     @State private var login: Task<Void,Never>?
     @State private var settings = false
     @State private var setup = false
+    @State private var reviewerDemo = false
     @State private var authorize = false
     @State private var page: ApprovalPage?
     @State private var usingCode = false
@@ -83,7 +84,7 @@ struct GlideHome: View {
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
-              !share, !inbox.presented, page == nil else { return }
+              !share, !reviewerDemo, !inbox.presented, page == nil else { return }
         if settings {
             settings = false
             problem = "Settings closed. Tap Start session when you’re ready."
@@ -240,6 +241,9 @@ struct GlideHome: View {
                 if !account.busy && !account.signedIn {
                     Button("Sign in with a code instead") { usingCode = true; authorize = true }
                         .font(.subheadline).padding(.top,16)
+                    Button("Reviewer demo") { reviewerDemo = true }
+                        .font(.subheadline).padding(.top,10)
+                        .accessibilityIdentifier("reviewer.open")
                 }
                 if live.streaming {
                     Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
@@ -283,6 +287,7 @@ struct GlideHome: View {
             SkydiveSettings(model:model,account:account,diagnostics:live.diagnostics)
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
+        .sheet(isPresented:$reviewerDemo) { ReviewerDemo(model:model) }
         .sheet(isPresented:$setup) {
             NavigationStack {
                 PhoneSetup(model:model)
