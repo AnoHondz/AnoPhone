@@ -99,6 +99,20 @@ mod phone_ddi {
         ))
     }
 
+    async fn image_present(
+        provider: &mut impl RsdProvider,
+        handshake: &mut RsdHandshake,
+    ) -> Result<bool, PublicFailure> {
+        let installed = tokio::time::timeout(
+            DEVELOPER_READINESS_TIMEOUT,
+            cryptexd::installed_ddi(provider, handshake),
+        )
+        .await
+        .map_err(|_| developer_image_connection_failed())?
+        .map_err(|_| developer_image_connection_failed())?;
+        Ok(installed.is_some())
+    }
+
     pub(super) async fn prepare(
         provider: &mut impl RsdProvider,
         handshake: &mut RsdHandshake,
@@ -116,14 +130,7 @@ mod phone_ddi {
             .iter()
             .all(|key| features.iter().any(|v| v == key))
         });
-        let installed = tokio::time::timeout(
-            DEVELOPER_READINESS_TIMEOUT,
-            cryptexd::installed_ddi(provider, handshake),
-        )
-        .await
-        .map_err(|_| developer_image_connection_failed())?
-        .map_err(|_| developer_image_connection_failed())?;
-        if installed.is_some() {
+        if image_present(provider, handshake).await? {
             return Ok(DeveloperReady);
         }
         if !supported {
@@ -133,6 +140,10 @@ mod phone_ddi {
             return Err(developer_image_unavailable());
         }
         let bundle = assets().await?;
+        // Xcode or another session may have installed it during the download.
+        if image_present(provider, handshake).await? {
+            return Ok(DeveloperReady);
+        }
         // install_ddi obtains a fresh nonce, requests Apple's ticket and
         // re-queries the installed list. Never remove a pre-existing image.
         if let Err(error) = cryptexd::install_ddi(provider, handshake, &bundle).await {
@@ -159,6 +170,27 @@ mod phone_ddi {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn missing_image_requires_an_unambiguous_inventory() {
+            use plist::{Dictionary, Value};
+            assert!(cryptexd::parse_inventory(None).is_err());
+            let mut reply = Dictionary::new();
+            assert!(cryptexd::parse_inventory(Some(&Value::Dictionary(reply.clone()))).is_err());
+            let mut check = |entries| {
+                reply.insert("remote-cryptex-array".into(), Value::Array(entries));
+                cryptexd::parse_inventory(Some(&Value::Dictionary(reply.clone())))
+            };
+            assert!(check(vec![]).unwrap().is_empty());
+            assert!(check(vec![Value::Dictionary(Dictionary::new())]).is_err());
+            let mut entry = Dictionary::new();
+            entry.insert("remote-cryptex-identifier".into(), Value::String(String::new()));
+            assert!(check(vec![Value::Dictionary(entry.clone())]).is_err());
+            entry.insert("remote-cryptex-identifier".into(), Value::String("com.apple.MobileAsset.DDI".into()));
+            let image = Value::Dictionary(entry);
+            assert!(check(vec![image.clone(), Value::Boolean(false)]).is_err());
+            assert_eq!(check(vec![image]).unwrap()[0].identifier, "com.apple.MobileAsset.DDI");
+        }
+
         #[test]
         fn transfer_uses_partial_window_before_waiting_for_credit() {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};

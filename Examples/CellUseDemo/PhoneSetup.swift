@@ -1,4 +1,3 @@
-import DeviceHubFFI
 import DeviceHubMedia
 import SwiftUI
 import DeviceHubClient
@@ -364,7 +363,6 @@ struct PhoneSetup: View {
         missingImage = nil
         preparingImage = prepareImage
         defer {
-            if prepareImage { skyphone_prepare_ddi(nil) }
             preparingImage = false
         }
         stage = .finding
@@ -375,9 +373,8 @@ struct PhoneSetup: View {
             try Task.checkCancellation()
             if prepareImage {
                 model.startDiscovery()
-                selected.id.rawValue.withCString { skyphone_prepare_ddi($0) }
             }
-            try await model.waitForPhone(selected, timeout:prepareImage ? 150 : 25)
+            try await model.waitForPhone(selected, preparingImage:prepareImage, timeout:.seconds(prepareImage ? 150 : 25))
             if !returning { SkyPhoneAnalytics.track(.setupCompleted) }
             returning = true
             stage = .ready

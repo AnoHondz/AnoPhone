@@ -327,7 +327,7 @@
 +}
 --- /dev/null
 +++ b/Vendor/idevice/idevice/src/services/cryptexd.rs
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,418 @@
 +//! `cryptexd` over RemoteXPC (`com.apple.security.cryptexd.remote`).
 +
 +use std::borrow::Cow;
@@ -391,6 +391,26 @@
 +pub struct InstalledCryptex {
 +    pub identifier: String,
 +    pub version: String,
++}
++
++/// Only an explicit, well-formed inventory can establish absence.
++pub fn parse_inventory(reply: Option<&plist::Value>) -> Result<Vec<InstalledCryptex>, IdeviceError> {
++    let entries = reply
++        .and_then(plist::Value::as_dictionary)
++        .and_then(|d| d.get("remote-cryptex-array"))
++        .and_then(plist::Value::as_array)
++        .ok_or(CryptexdError::MissingField("remote-cryptex-array"))?;
++    entries.iter().map(|entry| {
++        let fields = entry.as_dictionary().ok_or(CryptexdError::MissingField("entry"))?;
++        let identifier = fields.get("remote-cryptex-identifier")
++            .and_then(plist::Value::as_string)
++            .filter(|id| !id.trim().is_empty())
++            .ok_or(CryptexdError::MissingField("remote-cryptex-identifier"))?;
++        // An absent version must never hide an installed image.
++        let version = fields.get("remote-cryptex-version")
++            .and_then(plist::Value::as_string).unwrap_or_default();
++        Ok(InstalledCryptex { identifier: identifier.into(), version: version.into() })
++    }).collect()
 +}
 +
 +/// The payloads and parameters one `install` needs.
@@ -499,29 +519,7 @@
 +    /// Lists the cryptexes installed on the device.
 +    pub async fn copy_installed(self) -> Result<Vec<InstalledCryptex>, IdeviceError> {
 +        let res = self.invoke("copy-installed", Dictionary::new()).await?;
-+        let Some(res) = res.and_then(plist::Value::into_dictionary) else {
-+            return Ok(Vec::new());
-+        };
-+        let Some(array) = res.get("remote-cryptex-array").and_then(|v| v.as_array()) else {
-+            return Ok(Vec::new());
-+        };
-+
-+        Ok(array
-+            .iter()
-+            .filter_map(|entry| {
-+                let entry = entry.as_dictionary()?;
-+                Some(InstalledCryptex {
-+                    identifier: entry
-+                        .get("remote-cryptex-identifier")?
-+                        .as_string()?
-+                        .to_string(),
-+                    version: entry
-+                        .get("remote-cryptex-version")?
-+                        .as_string()?
-+                        .to_string(),
-+                })
-+            })
-+            .collect())
++        parse_inventory(res.as_ref())
 +    }
 +
 +    /// Reads a nonce domain's nonce structure.
