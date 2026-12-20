@@ -1,0 +1,62 @@
+import XCTest
+
+// Physical device, English UI, fresh app data, Developer Mode already on.
+// Only reads Settings. Never change the switch or accept a pairing here.
+final class DiscoveryTests: XCTestCase {
+    @MainActor
+    func testDiscovery() throws {
+        continueAfterFailure = false
+        let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        app.terminate()
+        settings.activate()
+
+        func openRow(_ item: XCUIElement) {
+            for _ in 0..<12 {
+                if item.exists && item.isHittable {
+                    item.tap()
+                    return
+                }
+                settings.swipeUp()
+            }
+            XCTFail("Settings row did not become visible.")
+        }
+        if !settings.switches["Developer Mode"].exists {
+            if !settings.staticTexts["Developer Mode"].exists {
+                openRow(settings.staticTexts["Privacy & Security"])
+            }
+            openRow(settings.staticTexts["Developer Mode"])
+        }
+        XCTAssertTrue(settings.switches["Developer Mode"].waitForExistence(timeout: 3))
+        let host = settings.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'Pair with Skydive'")).firstMatch
+        XCTAssertFalse(host.exists, "Stop any existing Skydive pairing first.")
+
+        app.launch()
+        func tap(_ button: XCUIElement) {
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            button.tap()
+        }
+        tap(app.buttons["Settings"])
+        tap(app.buttons["Phone control"])
+        tap(app.buttons["Show Developer Mode"])
+        let spring = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let alert = spring.alerts.firstMatch
+        if alert.buttons["Allow"].waitForExistence(timeout: 3),
+           alert.label.localizedCaseInsensitiveContains("local network") {
+            alert.buttons["Allow"].tap()
+        }
+        let ready = app.staticTexts["Check Developer Mode"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 22))
+        XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
+        tap(app.buttons["Retry discovery"])
+        XCTAssertTrue(ready.waitForExistence(timeout: 22))
+        settings.activate()
+        XCTAssertTrue(host.waitForExistence(timeout: 8))
+        app.activate()
+        tap(app.buttons["Cancel"])
+        settings.activate()
+        XCTAssertTrue(host.waitForNonExistence(timeout: 10))
+    }
+}

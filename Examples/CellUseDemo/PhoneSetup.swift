@@ -3,6 +3,7 @@ import SwiftUI
 import DeviceHubClient
 import DeviceHubCore
 import NetworkExtension
+import Network
 import UIKit
 
 struct PhoneSetup: View {
@@ -15,23 +16,26 @@ struct PhoneSetup: View {
     @State private var showPairingSteps = false
     @State private var openSettings = false
     @State private var retryPair = false
+    @State private var discoveryFailed = false
+    @State private var visibleLocally = false
     @State private var tools = false
 
     enum Stage {
-        case welcome, starting, pair, pairing, choose, finding, ready, failed
+        case welcome, starting, reveal, pair, pairing, choose, finding, ready, failed
         var progress: Int {
             switch self {
-            case .welcome, .starting: 1
+            case .welcome, .starting, .reveal: 1
             case .pair, .pairing: 2
             default: 3
             }
         }
     }
 
-    private var busy: Bool { [.starting,.pairing,.finding].contains(stage) }
+    private var busy: Bool { [.starting,.reveal,.pairing,.finding].contains(stage) }
     private var title: String {
         switch stage {
         case .welcome: returning ? "Reconnect your iPhone" : "Give Skydive control"
+        case .reveal: visibleLocally ? "Check Developer Mode" : "Starting discovery"
         case .starting: "Setting up Skydive"
         case .pair: "Pair this iPhone"
         case .pairing: model.pairingCode != nil ? "Your pairing code" : "Preparing your code"
@@ -44,6 +48,8 @@ struct PhoneSetup: View {
     private var detail: String {
         switch stage {
         case .welcome: return returning ? "Skydive will use your saved pairing. Keep your iPhone unlocked and Wi-Fi on." : "Skydive needs a local connection to see your screen and tap for you. You choose when to share with OpenAI."
+        case .reveal:
+            return visibleLocally ? "Skydive is discoverable. Open Settings now and check Privacy & Security for Developer Mode." : "Keep Wi-Fi on and allow Local Network access. Wait here while Skydive checks its pairing signal."
         case .starting: return "Allow the requests from iOS. You may need to enter your iPhone passcode."
         case .pair: return "Start pairing to get a six-digit code. You’ll enter it in Settings under Privacy & Security → Developer Mode."
         case .pairing:
@@ -57,7 +63,7 @@ struct PhoneSetup: View {
     private var symbol: String {
         switch stage {
         case .welcome, .starting: "lock.shield.fill"
-        case .pair, .pairing: "gearshape.fill"
+        case .reveal, .pair, .pairing: "gearshape.fill"
         case .ready: "checkmark"
         case .failed: "arrow.clockwise"
         default: "iphone"
@@ -82,7 +88,7 @@ struct PhoneSetup: View {
                     Text(title).font(.title.bold()).tracking(-0.6).accessibilityAddTraits(.isHeader)
                     Text(detail).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }.multilineTextAlignment(.center)
-                if busy && !(stage == .pairing && model.pairingCode != nil) { ProgressView().accessibilityLabel(title) }
+                if busy && !(stage == .reveal && visibleLocally) && !(stage == .pairing && model.pairingCode != nil) { ProgressView().accessibilityLabel(title) }
                 instructions
             }.padding(.horizontal,24).padding(.vertical,20).frame(maxWidth:.infinity)
         }
@@ -97,7 +103,8 @@ struct PhoneSetup: View {
         .toolbar {
             ToolbarItem(placement:.cancellationAction) {
                 Button(busy || stage == .choose ? "Cancel" : "Close") {
-                    if busy || stage == .choose { disconnect() }
+                    if stage == .reveal { endDiscovery() }
+                    else if busy || stage == .choose { disconnect() }
                     dismiss()
                 }
             }
@@ -118,6 +125,9 @@ struct PhoneSetup: View {
             }
         }
         .interactiveDismissDisabled(busy)
+        .onDisappear {
+            if stage == .reveal { endDiscovery() }
+        }
         .onAppear {
             if model.phoneReady { stage = .ready }
             else if model.localConnection.status == .connected && model.initialized && !model.hasSession {
@@ -147,6 +157,16 @@ struct PhoneSetup: View {
                 item("network","Local network","Tap Allow so Skydive can find this iPhone.")
                 item("shield","VPN configuration","Tap Allow to connect Skydive to this phone. This can replace another active VPN. Your regular internet traffic stays outside Skydive.")
             }.card()
+        case .reveal:
+            if visibleLocally {
+                VStack(spacing:18) {
+                    item("1.circle.fill","Turn on Developer Mode","Read Apple’s warning. If you choose to continue, restart and confirm with your passcode.")
+                    item("2.circle.fill","Return to Skydive","After restarting, open Phone control, continue setup and start pairing for a new code.")
+                    item("questionmark.circle","Still missing?","Reopen Privacy & Security while discovery is active. If it stays hidden, you may need Xcode on a Mac.")
+                }.card()
+                primary("Developer Mode is on") { endDiscovery(continueSetup:true) }
+                Button("Retry discovery") { reveal() }
+            }
         case .pair, .pairing:
             if let code = model.pairingCode, stage == .pairing {
                 Text(code).font(.system(size:40,weight:.bold,design:.monospaced))
@@ -161,6 +181,7 @@ struct PhoneSetup: View {
                 }.padding(.top,16)
             }.card()
             if stage == .pairing && model.pairingCode != nil {
+                Button("Developer Mode missing?") { reveal() }
                 Button("Restart pairing") {
                     work?.cancel()
                     stage = .starting
@@ -196,12 +217,17 @@ struct PhoneSetup: View {
 
     @ViewBuilder private var buttons: some View {
         switch stage {
-        case .welcome: primary(returning ? "Reconnect" : "Continue") { begin() }
-        case .pair: primary("Start pairing") { pair() }
+        case .welcome:
+            primary(returning ? "Reconnect" : "Continue") { begin() }
+            if !returning && !model.hasSession { Button("Show Developer Mode") { reveal() } }
+        case .pair:
+            primary("Start pairing") { pair() }
+            Button("Show Developer Mode") { reveal() }
         case .ready: primary("Done") { dismiss() }
         case .failed:
             if openSettings { Button("Open Skydive settings") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) } }
-            primary(retryPair ? "Pair again" : "Try again") { begin(forcePair:retryPair) }
+            if discoveryFailed { Button("Retry discovery") { reveal() } }
+            primary(discoveryFailed ? "Continue setup" : retryPair ? "Pair again" : "Try again") { begin(forcePair:retryPair) }
         default: EmptyView()
         }
     }
@@ -213,6 +239,60 @@ struct PhoneSetup: View {
         }.disabled(model.closing)
     }
 
+    // Start the real pairing host before VPN setup. Publication alone doesn't
+    // confirm local visibility, and neither signal tells us the iOS switch state.
+    private func reveal() {
+        work?.cancel()
+        discoveryFailed = false
+        visibleLocally = false
+        stage = .reveal
+        work = Task {
+            await model.cancelPairing()
+            guard !Task.isCancelled else { return }
+            await model.prepare()
+            guard !Task.isCancelled else { return }
+            guard model.canStart, let name = try? await model.pairingServiceName() else {
+                if !Task.isCancelled { fail("Couldn’t prepare discovery. Try again when phone control is idle.") }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard model.canStart else { fail("Phone control is busy. Try again in a moment."); return }
+            let parameters = NWParameters.tcp
+            parameters.includePeerToPeer = true
+            let browser = NWBrowser(for: .bonjour(type:"_remotepairing-pairable-host._tcp", domain:"local."), using:parameters)
+            browser.start(queue:.main)
+            defer { browser.cancel() }
+            model.startPairing(discoveryOnly:true)
+            let start = ContinuousClock.now
+            while model.pairing && !Task.isCancelled {
+                if model.advertising && browser.browseResults.contains(where: {
+                    guard case let .service(found, _, _, _) = $0.endpoint else { return false }
+                    return found == name
+                }) { visibleLocally = true }
+                if start.duration(to:.now) > .seconds(visibleLocally ? 120 : 20) { break }
+                do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            await model.cancelPairing()
+            guard !Task.isCancelled else { return }
+            if visibleLocally {
+                fail("Discovery ended. If Developer Mode is on, continue setup. Otherwise try discovery again.")
+            } else {
+                fail("Couldn’t discover Skydive. Check Wi-Fi and allow Local Network in Skydive’s settings.",settings:true)
+            }
+        }
+    }
+
+    private func endDiscovery(continueSetup:Bool = false) {
+        work?.cancel()
+        stage = .starting
+        work = Task {
+            await model.cancelPairing()
+            guard !Task.isCancelled else { return }
+            if continueSetup { begin() } else { stage = .welcome }
+        }
+    }
+
     private func disconnect() {
         work?.cancel()
         model.localConnection.disconnect()
@@ -222,6 +302,7 @@ struct PhoneSetup: View {
 
     private func begin(forcePair:Bool = false) {
         stage = .starting
+        discoveryFailed = false
         openSettings = false
         retryPair = false
         work = Task {
@@ -288,6 +369,7 @@ struct PhoneSetup: View {
     }
 
     private func fail(_ text:String,settings:Bool = false,pair:Bool = false) {
+        discoveryFailed = stage == .reveal
         issue = text; openSettings = settings; retryPair = pair; stage = .failed
     }
 
