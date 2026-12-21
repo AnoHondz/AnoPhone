@@ -562,12 +562,16 @@ final class ProbeModel {
                     self.pairing = false
                     self.pairingCode = nil
                     self.endBackgroundLease()
-                    self.clearPairingNotification()
+                    if !discoveryOnly { self.clearPairingNotification() }
                 }
             }
             do {
-                let settings = await UNUserNotificationCenter.current().notificationSettings()
-                notificationsAvailable = settings.authorizationStatus == .authorized
+                // Discovery never presents a code. Keep notification service latency
+                // out of both the initial reveal and the handoff to real pairing.
+                if !discoveryOnly {
+                    let settings = await UNUserNotificationCenter.current().notificationSettings()
+                    notificationsAvailable = settings.authorizationStatus == .authorized
+                }
                 guard !Task.isCancelled else { return }
                 for try await event in client.pair(PairingRequest()) {
                     guard !Task.isCancelled, evidence.generation == generation else { return }
