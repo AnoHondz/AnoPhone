@@ -15,14 +15,13 @@ the supplied native runtime uses the higher minimum. See
 
 ### Check Developer Mode before pairing on iOS 27
 
-Open **Settings → Phone control**. First-time setup starts local pairing
-discovery automatically, before VPN setup. Allow Local Network access if
-asked. Open **Settings → Privacy & Security → Developer Mode** on the
+Open **Settings → Phone control**. Allow the local VPN configuration and
+Local Network access. First-time setup then starts discovery automatically. Open **Settings → Privacy & Security → Developer Mode** on the
 device. If you choose to enable it, follow the system prompts. Return to
 SkyPhone and tap **Continue** once it’s on.
 
-If the switch is missing, tap **Developer Mode missing?** to restart
-discovery, then reopen **Settings → Privacy & Security → Developer Mode**.
+If the switch is missing, expand **Developer Mode not showing?** to restart
+discovery immediately, then reopen **Settings → Privacy & Security → Developer Mode**.
 If you already had a pairing
 code this ends that attempt. Get a fresh code when you resume setup.
 
