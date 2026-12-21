@@ -39,3 +39,14 @@ Developer Image Download Attempt Failed records file, mirror, attempt, duration_
 Ordinary checks have a 10-second total budget. Discovery gets up to five seconds, with one fresh Bonjour client after two seconds or an early browser exit. Connection uses the remaining time. Explicit image preparation retains 25 seconds for discovery and 270 seconds for preparation.
 
 Phone Discovery Result records restart, rediscovered (connection requested after restart), or a terminal diagnosis in outcome. It includes a restarted flag and no device identity. Count Phone Setup Completed and First Phone Action Accepted separately. A discovery timeout alone does not establish that a saved pairing was removed.
+
+## Pairing handoff in build 105
+
+For first-run setup, filter **Pairing Handoff** by `setup_reason`. Each background trip that begins with a visible unexpired code before contact emits `leftWithCode`. The first active callback for that trip records one observed outcome.
+
+- `returnedBeforePeer` means SkyPhone was still waiting. It keeps the code and suggests reopening Developer Mode.
+- `returnedAfterPeer` means the attempt advanced to peer contact or beyond. Check subsequent save and Ready events separately.
+- `returnedExpired` means the attempt timed out or lost background time before observed contact.
+- `returnedEnded` means the challenge was otherwise no longer active.
+
+Count distinct installations, then inspect repeat trips by pairing attempt. Backgrounding alone cannot identify the destination app. A missing return can also mean setup finished in the background, the sheet closed, or the app was suspended. A peer can connect after the active callback. Count eventual recovery using Peer Connected, Saved and Ready.
