@@ -32,12 +32,12 @@ precondition(SetupJourney.ConnectionSource.preparation.discoveryFailure == .disc
 let flow = makeJourney()
 flow.start(returning:false)
 flow.start(returning:false)
+flow.record(.step(.vpn))
+flow.record(.step(.connected))
 flow.record(.step(.mode))
 flow.record(.recovery(.discoveryRetry))
 flow.record(.recovery(.macHelp))
 flow.record(.step(.continued))
-flow.record(.step(.vpn))
-flow.record(.step(.connected))
 flow.record(.step(.pair))
 flow.record(.step(.pairing))
 flow.record(.blocked(.codeTimeout))
@@ -55,8 +55,8 @@ flow.record(.step(.ready))
 flow.record(.step(.ready))
 flow.record(.exited)
 precondition(events == [
-    "Phone Setup Started", "Developer Mode Discovery Started", "Setup Recovery", "Setup Recovery",
-    "Developer Mode Continue Tapped", "VPN Connection Started", "VPN Connected", "Pairing Screen Viewed",
+    "Phone Setup Started", "VPN Connection Started", "VPN Connected", "Developer Mode Discovery Started",
+    "Setup Recovery", "Setup Recovery", "Developer Mode Continue Tapped", "Pairing Screen Viewed",
     "Pairing Started", "Setup Blocked", "Setup Recovery", "Pairing Started", "Pairing Code Issued",
     "Setup Backgrounded", "Pairing Peer Connected", "Pairing Saved", "Phone Connection Started",
     "Setup Resumed", "Phone Setup Completed"
