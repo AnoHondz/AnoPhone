@@ -3,6 +3,34 @@ import XCTest
 // Physical device, English UI, fresh app data, Developer Mode already on.
 // Only reads Settings. Never change the switch or accept a pairing here.
 final class DiscoveryTests: XCTestCase {
+    // Also runs in Simulator. Stops before the system VPN prompt.
+    @MainActor
+    func testFirstRunBeforeVPN() throws {
+        continueAfterFailure = false
+        let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launch()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
+        app.buttons["Settings"].tap()
+        func openFirstRunSetup() {
+            let phoneControl = app.buttons["Phone control"]
+            XCTAssertTrue(phoneControl.waitForExistence(timeout: 5))
+            phoneControl.tap()
+            XCTAssertTrue(app.buttons["Show Developer Mode"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Developer Mode is on"].exists)
+            XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
+            XCTAssertFalse(app.buttons["Continue"].exists)
+            XCTAssertFalse(app.buttons["Start pairing"].exists)
+        }
+        openFirstRunSetup()
+        app.buttons["Developer Mode is on"].tap()
+        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["VPN configuration"].exists)
+        app.buttons["Close"].tap()
+        openFirstRunSetup()
+        app.buttons["Close"].tap()
+    }
+
     @MainActor
     func testDiscovery() throws {
         continueAfterFailure = false
