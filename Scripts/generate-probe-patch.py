@@ -845,6 +845,62 @@ change('Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift', [
 '''),
 ])
 
+# Treat the authenticated peer's display label separately from its identifiers.
+# Rust char::is_control is Cc. Foundation's controlCharacters also includes
+# Cf, which would reject emoji joiners and directional marks on both Swift paths.
+change('Rust/DeviceHubFFI/src/model.rs', [
+    ('display_name: peer.peer.name.clone(),',
+     'display_name: peer_display_name(&peer.peer.name).to_owned(),'),
+    ('fn require_owned_text(', '''fn peer_display_name(name: &str) -> &str {
+    if require_owned_text(name, MAX_DISPLAY_NAME_BYTES, "Invalid display name.").is_ok() {
+        name
+    } else {
+        "iPhone"
+    }
+}
+
+fn require_owned_text('''),
+])
+
+display_check = '''        // Match Rust require_owned_text for display labels only.
+        let scalars = value.unicodeScalars
+        guard scalars.first?.properties.isWhitespace == false,
+              scalars.last?.properties.isWhitespace == false,
+              value.utf8.count <= maximumUTF8Length,
+              !scalars.contains(where: { $0.properties.generalCategory == .control })
+        else {
+            throw ERROR
+        }'''
+change(prefix + 'DeviceHubTransport/NativeSessionBoundary.swift', [
+    ('''        try NativeSessionValidation.requireText(
+            displayName,''',
+     '''        try NativeSessionValidation.requireDisplayName(
+            displayName,'''),
+    ('enum NativeSessionValidation {', '''enum NativeSessionValidation {
+    static func requireDisplayName(
+        _ value: String,
+        maximumUTF8Length: Int
+    ) throws {
+''' + display_check.replace('ERROR', 'NativeSessionContractError.invalidText') + '''
+    }
+'''),
+])
+change(prefix + 'DeviceHubPersistence/PairingIdentifiers.swift', [
+    ('enum PairingTextValidation {', '''enum PairingTextValidation {
+    private static func requireDisplayName(
+        _ value: String,
+        maximumUTF8Length: Int
+    ) throws {
+''' + display_check.replace('ERROR', 'PairingPersistenceError.invalidText(.displayName)') + '''
+    }
+'''),
+    ('        let hasControlCharacters = value.unicodeScalars.contains {',
+     '''        if field == .displayName {
+            return try requireDisplayName(value, maximumUTF8Length: maximumUTF8Length)
+        }
+        let hasControlCharacters = value.unicodeScalars.contains {'''),
+])
+
 # The wire boundary and app share only finite categories, never native messages.
 transport = prefix + 'DeviceHubTransport/'
 change(transport + 'NativeSessionBoundary.swift', [

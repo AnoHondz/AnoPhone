@@ -10,7 +10,7 @@
     },
     "probePatch": {
       "path": "Patches/devicehub-media-diagnostics.patch",
-      "sha256": "07a0ad401301b86374a3161e62e511dbf342a071234213059f750b37d7f33314",
+      "sha256": "b3de095a0a0bcb91122fea110eeaa1564563c29f2be4ce0db8b50ea4753f06ae",
       "files": {
         "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": {
           "before": "af3f4f88be05ee72d52458fc3462a8b25dfd83205248576695743bc23dcf3ccc",
@@ -34,7 +34,7 @@
         },
         "Rust/DeviceHubFFI/src/model.rs": {
           "before": "abe4f4652f5cea9c59d5f6fba22896bf7f70a180ede0fbfcde4476a2a1f0e9b7",
-          "after": "24db62e53b09aba9b66ad986264d7ef2d8f3c5b69c62dc9e2c93e0bb191e275d"
+          "after": "693f9c835a054d9e7c0356b5326c68239a6ff3ee99e5f7a70356f53a5b3c6e25"
         },
         "Rust/DeviceHubFFI/src/session.rs": {
           "before": "47cd88ca001cff8a38e2a5903a05d75cab0b1c42e8eb694ccde042f2b0715034",
@@ -82,7 +82,11 @@
         },
         "Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift": {
           "before": "bfd8283aedfbbf6aa770c6994c0b9819ea2e04ba57e28c6b662a4236c762fee8",
-          "after": "6ac897628455894ecb7bf7ebe0b83a60232372db66808789bf9c105469d9c447"
+          "after": "6439386362d606d8aaea4c4394fde2cbaa12b05825398704fb571deb8c72f63e"
+        },
+        "Packages/DeviceHubKit/Sources/DeviceHubPersistence/PairingIdentifiers.swift": {
+          "before": "228ac01595fd1ad054b9d533d418b6f6a2d3c68ce7c462e7bc80c94fd9535e11",
+          "after": "31f5af02e0891039fead30704d6b6c5404d9b69b1c4a00625e3dda39618b68d9"
         }
       }
     }
