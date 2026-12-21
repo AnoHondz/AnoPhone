@@ -75,6 +75,10 @@ enum SkyPhoneAnalytics {
         send(event, properties:properties, flush:reason != nil)
     }
 
+    static func denialRechecked(_ result: GlideAccount.DenialCheck) {
+        send(name:"Session Access Rechecked",properties:["recheck_result":result.rawValue],flush:true)
+    }
+
     enum AccessSource: String { case browser, code, restored, retry }
 
     static func accessChecked(_ result: SkydiveAvailability, source: AccessSource) {

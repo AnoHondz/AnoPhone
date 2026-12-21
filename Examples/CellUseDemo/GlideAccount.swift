@@ -8,7 +8,7 @@ struct GlideError: LocalizedError {
 }
 
 struct SkydiveAccessDenied: LocalizedError {
-    var errorDescription: String? { "SkyPhone denied access for this ChatGPT account." }
+    var errorDescription: String? { "ChatGPT declined this session (HTTP 403). Check access again or switch accounts." }
 }
 
 struct GlideSession: Codable {
@@ -127,6 +127,39 @@ struct SessionVault: SessionStorage {
         continuedWithoutCheck = true
     }
 
+    enum DenialCheck: String { case available, unavailable, unknown, saveFailed }
+    private(set) var denialCheck: DenialCheck?
+
+    // Only the explicit recovery button may revisit a saved denial. A successful
+    // check permits another user-initiated attempt. The server still authorizes it.
+    func recheckDeniedAccess() async -> DenialCheck? {
+        guard !checkingAccess, !busy, skydiveAccessDenied, var current = session else { return nil }
+        checkingAccess = true
+        defer { checkingAccess = false }
+        let result = await SkydiveAvailability.check(current,http:http)
+        guard !Task.isCancelled, skydiveAccessDenied, current.access == session?.access,
+              current.accountID == session?.accountID else { return nil }
+        switch result {
+        case .unknown: denialCheck = .unknown
+        case .unavailable: denialCheck = .unavailable
+        case .available:
+            current.skydiveAccessDenied = nil
+            do {
+                try vault.write(current)
+            } catch {
+                denialCheck = .saveFailed
+                return .saveFailed
+            }
+            session = current
+            availability = .available
+            continuedWithoutCheck = false
+            requiresAccessRecheck = false
+            denialCheck = nil
+            return .available
+        }
+        return denialCheck
+    }
+
     func checkAccess() async -> SkydiveAvailability? {
         guard !checkingAccess, !busy, !skydiveAccessDenied, let current = session else { return nil }
         checkingAccess = true
@@ -236,6 +269,7 @@ struct SessionVault: SessionStorage {
     }
     func logout() throws {
         try vault.clear()
+        denialCheck = nil
         session = nil
         requiresAccessRecheck = false
         availability = nil
@@ -379,6 +413,7 @@ struct SessionVault: SessionStorage {
             return try Self.sessionAnswer(from:data,status:status,trace:trace)
         } catch let denial as SkydiveAccessDenied {
             if session?.access == requestSession.access {
+                denialCheck = nil
                 requestSession.skydiveAccessDenied = true
                 session = requestSession
                 do {
@@ -403,7 +438,10 @@ struct SessionVault: SessionStorage {
 
     static func sessionAnswer(from data: Data, status: Int, trace: SessionConnection? = nil) throws -> String {
         let parsed = try? JSONSerialization.jsonObject(with:data)
-        if status == 403 { trace?.forbiddenBody = .init(parsed:parsed,data:data) }
+        if status == 403 {
+            trace?.forbiddenBody = .init(parsed:parsed,data:data)
+            trace?.forbiddenCode = .init(parsed:parsed)
+        }
         let json = parsed as? [String:Any]
         switch status {
         case 401:

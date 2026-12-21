@@ -16,6 +16,12 @@ After a successful ChatGPT login, SkyPhone checks account availability before ph
 
 In Mixpanel, use Sign In Completed → Skydive Access Checked filtered to `access_result=available` → Phone Setup Started. For build comparisons starting after the check, attribute the first step to the build of Skydive Access Checked with that same filter. Break down all checks by `access_result` (available, unavailable, unknown) and `check_source` (browser, code, restored, retry). Use only browser and code for immediate post-login results. Checks include returning sign-ins, while Sign In Completed only covers pending onboarding. Count installations separately from attempts. No prior builds can be backfilled.
 
+### Session refusals and recovery in 107
+
+For Live Session Ended with failure stage `sessionAnswer` and HTTP status 403, `session_403_code` records a fixed allowlist of error categories. Missing codes are `missing` and unfamiliar strings are `other`. No free-form error message or raw response is sent. A refusal alone does not establish whether the account is ineligible.
+
+For saved denials, **Check access again** emits **Session Access Rechecked** with `recheck_result` of `available`, `unavailable`, `unknown` or `saveFailed`. Only `available` unlocks a manual start. The check itself never starts sharing. Count a recovery only after a subsequent Live Session Connected, and track First Phone Action Accepted separately. Keep these checks separate from post-login availability.
+
 ## Diagnosing an incomplete setup
 
 Pairing Progress and Pairing Failed keep the original phase, foreground state and attempt duration. Once a record is saved, a failed connection or missing image generates Post Pairing Blocked instead of Pairing Failed. A missing image is a prompt to prepare the phone, not a failed download. Check subsequent preparation events, Setup Blocked and Phone Setup Completed before counting abandonment.

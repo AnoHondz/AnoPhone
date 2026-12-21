@@ -16,6 +16,7 @@ final class FixtureVault: SessionStorage {
 }
 
 final class AvailabilityStub: URLProtocol, @unchecked Sendable {
+    static let resumeCheck = DispatchSemaphore(value:0)
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -48,12 +49,17 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         precondition(request.value(forHTTPHeaderField:"Authorization") == (refreshed ? "Bearer renewed" : "Bearer fixture"))
         precondition(request.value(forHTTPHeaderField:"X-OpenAI-Product-Sku") == "aeon")
         let key = request.value(forHTTPHeaderField:"ChatGPT-Account-Id")!
+        if key == "held" {
+            precondition(Self.resumeCheck.wait(timeout:.now()+5) == .success)
+            respond(200,#"{"selection":{"available":true}}"#)
+            return
+        }
         if key == "timeout" {
             client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
             return
         }
         let body: String = switch key {
-        case "yes", "plain": #"{"selection":{"available":true}}"#
+        case "yes", "plain", "success", "writeFailure": #"{"selection":{"available":true}}"#
         case "no": #"{"selection":{"available":false}}"#
         case "missing": #"{"selection":{}}"#
         case "wrongType": #"{"selection":{"available":1}}"#
@@ -102,6 +108,56 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                                                        expires:nil,skydiveAccessDenied:true),http:http)
         let blocked = await denied.checkAccess()
         precondition(blocked == nil && denied.skydiveAccessDenied)
+        // A saved 106 denial must survive failed checks. Only a manual, positive
+        // check and a successful Keychain update allow a fresh session request.
+        for (key, expected) in [("success",GlideAccount.DenialCheck.available), ("yes",.available),
+                                ("timeout",.unknown), ("no",.unavailable), ("writeFailure",.saveFailed)] {
+            let vault = FixtureVault()
+            vault.saved = GlideSession(access:"fixture",refresh:"refresh",accountID:key,expires:nil,skydiveAccessDenied:true)
+            let account = GlideAccount(session:vault.read(),http:http,vault:vault)
+            let result = await account.recheckDeniedAccess()
+            precondition(result == expected)
+            let allowed = expected == .available
+            precondition(account.skydiveAccessDenied == !allowed && !account.checkingAccess)
+            precondition((vault.saved?.skydiveAccessDenied == true) == !allowed)
+            precondition(vault.saved?.refresh == "refresh" && vault.saved?.accountID == key)
+            account.continueWithoutCheck()
+            let trace = SessionConnection()
+            do {
+                let answer = try await account.answer("offer",width:1,height:1,pairedLaunchAvailable:false,trace:trace)
+                precondition(key == "success" && answer == "answer")
+                let repeated = await account.recheckDeniedAccess()
+                precondition(repeated == nil)
+            } catch {
+                precondition(error is SkydiveAccessDenied && account.skydiveAccessDenied)
+                precondition(trace.httpStatus == (key == "yes" ? 403 : nil))
+                precondition(vault.saved?.skydiveAccessDenied == true)
+            }
+        }
+        // A concurrent tap cannot start a second check. Signing out during the
+        // request must never resurrect the old credentials or clear a new denial.
+        let staleVault = FixtureVault()
+        staleVault.saved = GlideSession(access:"fixture",refresh:nil,accountID:"held",expires:nil,skydiveAccessDenied:true)
+        let stale = GlideAccount(session:staleVault.read(),http:http,vault:staleVault)
+        let pending = Task { @MainActor in await stale.recheckDeniedAccess() }
+        let deadline = ContinuousClock.now.advanced(by:.seconds(4))
+        while !stale.checkingAccess && ContinuousClock.now < deadline { await Task.yield() }
+        precondition(stale.checkingAccess)
+        let duplicate = await stale.recheckDeniedAccess()
+        precondition(duplicate == nil)
+        try stale.logout()
+        AvailabilityStub.resumeCheck.signal()
+        let staleResult = await pending.value
+        precondition(staleResult == nil && staleVault.saved == nil && !stale.signedIn)
+        for (code, category) in [("permission_denied","permission_denied"),("private@example.com","other")] {
+            let trace = SessionConnection()
+            trace.stage = .sessionAnswer
+            trace.httpStatus = 403
+            let body = Data(#"{"error":{"code":"\#(code)","message":"private"}}"#.utf8)
+            _ = try? GlideAccount.sessionAnswer(from:body,status:403,trace:trace)
+            precondition(trace.forbiddenProperties["session_403_code"] == category)
+            precondition(!trace.forbiddenProperties.values.contains { $0.contains("private") })
+        }
         for (key, shape, write) in [
             ("yes","jsonErrorObject","saved"), ("detail","jsonDetailString","saved"),
             ("writeFailure","jsonErrorObject","failed"), ("other","otherJSON","notAttempted"),
@@ -149,14 +205,14 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                 continue
             }
             precondition(attempt.forbiddenProperties == [
-                "session_403_body":shape, "session_403_denial_write":write,
+                "session_403_code":"missing", "session_403_body":shape, "session_403_denial_write":write,
                 "session_403_availability":key == "yes" ? "available" : key == "html" ? "unknown" : "notChecked",
                 "session_403_auth":["retry","expired"].contains(key) ? "refreshed" : "original"
             ],key)
             attempt.stage = .authentication
             precondition(attempt.forbiddenProperties.isEmpty)
         }
-        print("Session 403 diagnostics and unchanged lockout checks passed")
+        print("Session 403 diagnostics and manual recheck checks passed")
         http.invalidateAndCancel()
         print("Skydive availability request and response checks passed")
         let trace = SessionConnection()
@@ -206,8 +262,8 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
 
         let errorResponse = #"{"error":{"message":"Forbidden"}}"#
         let failures: [(Int, String, String)] = [
-            (403, errorResponse, "SkyPhone denied access for this ChatGPT account."),
-            (403, #"{"detail":"Forbidden"}"#, "SkyPhone denied access for this ChatGPT account."),
+            (403, errorResponse, "ChatGPT declined this session (HTTP 403)."),
+            (403, #"{"detail":"Forbidden"}"#, "ChatGPT declined this session (HTTP 403)."),
             (403, "<html>Forbidden</html>", "ChatGPT couldn’t verify this connection (HTTP 403)."),
             (401, errorResponse, "SkyPhone couldn’t verify your ChatGPT sign-in."),
             (429, errorResponse, "SkyPhone is limiting session starts."),
