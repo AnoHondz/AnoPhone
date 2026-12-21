@@ -1118,7 +1118,10 @@ final class ProbeModel {
     func prepareForSettings() {
         // Inactive also covers temporary interruptions. If the early request
         // fails, sceneChanged will check again at the actual background transition.
-        if pairing && !pairedNow { beginBackgroundLease(preflight: true) }
+        if pairing && !pairedNow {
+            pairingWork.prepareForSettings()
+            beginBackgroundLease(preflight: true)
+        }
     }
 
     private var leaseID: UUID?

@@ -6,6 +6,7 @@ import UIKit
 /// One finite, foreground-initiated pairing operation. Never queue a stale code.
 @MainActor
 final class PairingBackgroundWork {
+    private var pendingHandoff: (() -> Void)?
     private var identifier: String?
     private var task: BGContinuedProcessingTask?
     private var phase: PairingAttempt.Phase = .starting
@@ -14,14 +15,29 @@ final class PairingBackgroundWork {
     func start(journey: SetupJourney?, granted: @escaping @MainActor () -> Void,
                expired: @escaping @MainActor () -> Void) {
         finish(success: false)
-        guard UIApplication.shared.applicationState == .active,
+        phase = .starting
+        // Reading the code can take longer than the grant. Request once when
+        // leaving the foreground, while this user-initiated pairing is in flight.
+        pendingHandoff = { [weak self] in
+            self?.submit(journey: journey, granted: granted, expired: expired)
+        }
+    }
+
+    func prepareForSettings() {
+        let request = pendingHandoff
+        pendingHandoff = nil
+        request?()
+    }
+
+    private func submit(journey: SetupJourney?, granted: @escaping @MainActor () -> Void,
+                        expired: @escaping @MainActor () -> Void) {
+        guard UIApplication.shared.applicationState != .background,
               let bundle = Bundle.main.bundleIdentifier else {
             journey?.record(.execution(.fallback))
             return
         }
         let id = bundle + ".probe." + UUID().uuidString
         identifier = id
-        phase = .starting
         let scheduler = BGTaskScheduler.shared
         guard scheduler.register(forTaskWithIdentifier: id, using: .main, launchHandler: { [weak self] received in
             MainActor.assumeIsolated {
@@ -80,6 +96,7 @@ final class PairingBackgroundWork {
     }
 
     func finish(success: Bool) {
+        pendingHandoff = nil
         guard let id = identifier else { return }
         identifier = nil
         if let work = task {
