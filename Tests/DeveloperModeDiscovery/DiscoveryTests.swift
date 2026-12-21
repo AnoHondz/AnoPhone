@@ -79,6 +79,9 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         tap("Continue")
         XCTAssertTrue(app.buttons["Start pairing"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Get Settings ready"].exists)
+        XCTAssertTrue(app.staticTexts["Check the prompt"].exists)
+        XCTAssertFalse(app.buttons["Restart pairing"].exists)
         XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
     }
 

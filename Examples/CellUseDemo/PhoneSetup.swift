@@ -114,7 +114,7 @@ struct PhoneSetup: View {
             return modeDetail
         case .preparingPairing: return nil
         case .starting: return "Allow the requests from iOS. You may need to enter your iPhone passcode."
-        case .pair: return "Have Settings ready at Developer Mode. Tap Start pairing, remember the six digits, then switch to Settings right away."
+        case .pair: return "Get Settings ready first. Your code can expire quickly once you tap Start pairing."
         case .pairing:
             if model.pairingAttempt?.phase == .saving { return "Finishing the connection. Keep this iPhone unlocked." }
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : nil
@@ -184,6 +184,8 @@ struct PhoneSetup: View {
                 if showingMode { buttons }
             }.padding(.horizontal,24).padding(.vertical,20).frame(maxWidth:.infinity)
         }
+        // Start the code screen at the top even if the instructions were scrolled.
+        .id(stage == .pairing)
         .background(LinearGradient(
             colors:[colorScheme == .dark ? Color.blue.opacity(0.15) : Color(red:0.9,green:0.95,blue:1),
                     Color(uiColor:.systemBackground)],
@@ -333,14 +335,23 @@ struct PhoneSetup: View {
             }
             if stage == .pair || model.pairingCode != nil {
                 VStack(alignment:.leading,spacing:12) {
-                    item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode.")
+                    if stage == .pair {
+                        item("1.circle.fill","Get Settings ready","Open Settings → Privacy & Security → Developer Mode. Leave it on that screen and come back here.")
+                    } else {
+                        item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode.")
+                    }
                     Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight:44).padding(.leading,38)
                         .accessibilityHint("Tries to make Developer Mode appear in Settings.")
                     Divider()
-                    item("2.circle.fill","Select SkyPhone","Under Other Devices, tap “Pair with SkyPhone”. If asked for a passcode, use the one that unlocks this iPhone.")
-                    item("3.circle.fill","Enter the pairing code","When asked for a pairing code, use the six digits from \(appName). Then return here.")
+                    if stage == .pair {
+                        item("2.circle.fill","Start pairing here","Remember the six digits, switch straight back to Settings and tap “Pair with SkyPhone” under Other Devices.")
+                        item("3.circle.fill","Check the prompt","“Enter Passcode” asks for your usual \(deviceName) unlock passcode. Use the six digits from \(appName) only for the pairing code. Then come back here.")
+                    } else {
+                        item("2.circle.fill","Select SkyPhone","Under Other Devices, tap “Pair with SkyPhone”. If asked for a passcode, use the one that unlocks this iPhone.")
+                        item("3.circle.fill","Enter the pairing code","When asked for a pairing code, use the six digits from \(appName). Then return here.")
+                    }
                 }.card()
             }
             if stage == .pair {
@@ -651,7 +662,11 @@ struct PhoneSetup: View {
             guard !Task.isCancelled else { return }
             guard model.initialized else { journey.record(.blocked(.networkUnavailable)); fail("Turn on Wi-Fi and allow Local Network in SkyPhone’s settings.",settings:true); return }
             model.startDiscovery()
-            if forcePair { pair(refreshed:refreshed) }
+            if forcePair {
+                // Only an explicit request for a replacement code may skip the walkthrough.
+                if refreshed { pair(refreshed:true) }
+                else { journey.record(.step(.pair)); stage = .pair }
+            }
             else if model.devices.isEmpty { showUnpairedSetup() }
             else if model.devices.count == 1 { await find(model.devices[0]) }
             else { journey.record(.step(.choose)); stage = .choose }
