@@ -6,8 +6,6 @@ struct SkydiveAttributes: ActivityAttributes {
 
     struct ContentState: Codable, Hashable {
         var phase: Phase = .ready
-        var levels = [Int](repeating:0,count:5)
-        var turns = 0
         var issue: ControlIssue?
         var title: String { issue?.title ?? phase.title }
         var sharingActive: Bool { phase.sharingActive }

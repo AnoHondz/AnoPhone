@@ -95,7 +95,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             lastServerReplyAt = start
         }
         var islandRequested: Bool?
-        if let next {
+        if let next, next.showsInLiveActivity {
             let preview = next.preview
             if next.needsAlert {
                 let requested = activity.requestReply(preview)
@@ -106,7 +106,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             } else {
                 activity.update(.feedback(preview))
             }
-        } else {
+        } else if next == nil {
             activity.update(audioReady ? .sharing : .ready)
         }
         diagnostics.record(.feedback,.processed,since:start,arrival:arrival,
@@ -259,7 +259,6 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         issue = nil
         activity.ensureActive()
         activity.update(.ready)
-        if let capture { activity.follow(capture) }
         monitorAudio()
     }
 
@@ -1028,7 +1027,6 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     SkyPhoneAnalytics.trackSessionMilestone(.firstPhoneAction,elapsed:ProcessInfo.processInfo.systemUptime-origin)
                 }
                 if inputs > before && streaming {
-                    activity.performedAction()
                     lastHelp = nil
                     if note?.kind == .help || note?.kind == .done { display(nil) }
                 }

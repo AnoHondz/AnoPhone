@@ -37,10 +37,6 @@ struct IslandDispatchState: Sendable {
         sharingActive && isBackgrounded && !inFlight && !isReplyProtected(now: now, feedback: feedback)
     }
 
-    func canPublishActionTurn(now: Double, feedback: SessionNote?) -> Bool {
-        !isReplyProtected(now: now, feedback: feedback)
-    }
-
     mutating func enqueueReply(
         _ note: SessionNote,
         now: Double

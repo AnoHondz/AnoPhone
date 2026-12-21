@@ -237,6 +237,7 @@ for kind in [SessionNote.Kind.done,.help,.reply,.progress] {
     let note = SessionNote(kind,"Example")!
     let alerts = kind == .reply || kind == .help
     precondition(note.needsAlert == alerts)
+    precondition(note.showsInLiveActivity == (kind != .progress))
     precondition(note.preview.text == "Example")
 }
 precondition(long.preview.text.utf8.count <= 240)
@@ -307,7 +308,6 @@ precondition(wavePlan.startLoop && !dispatch.canPublishWaveform(now:10.04,feedba
 let replyPlan = dispatch.enqueueReply(replyNote,now:10.05)
 precondition(replyPlan.preemptNonAlert && replyPlan.startLoop && replyPlan.generation != wavePlan.generation)
 precondition(!dispatch.canPublishWaveform(now:10.06,feedback:replyNote,sharingActive:true))
-precondition(!dispatch.canPublishActionTurn(now:10.06,feedback:replyNote))
 let secondQueued = dispatch.enqueueReply(helpNote,now:10.06)
 precondition(!secondQueued.preemptNonAlert && !secondQueued.startLoop)
 precondition(dispatch.takeNextReply() == helpNote)
