@@ -59,7 +59,7 @@ final class DiscoveryTests: XCTestCase {
         tap(help)
         tap(retry)
         tap("Report setup issue")
-        let details = app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "discoveryRetry")).firstMatch
+        let details = app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS %@", "discoveryHelpExpanded", "discoveryRetry")).firstMatch
         XCTAssertTrue(details.waitForExistence(timeout:5))
         let send = app.buttons["Send setup report"]
         // A compact screen presents the report at half height with lazy form rows.

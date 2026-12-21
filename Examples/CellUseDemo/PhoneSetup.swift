@@ -334,7 +334,7 @@ struct PhoneSetup: View {
             if stage == .pair || model.pairingCode != nil {
                 VStack(alignment:.leading,spacing:12) {
                     item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode.")
-                    Button("Developer Mode missing?", action:retryDiscovery)
+                    Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight:44).padding(.leading,38)
                         .accessibilityHint("Tries to make Developer Mode appear in Settings.")
@@ -384,7 +384,7 @@ struct PhoneSetup: View {
             if !modeDisabled {
                 Button {
                     withAnimation { helpExpanded.toggle() }
-                    if helpExpanded { retryDiscovery() }
+                    if helpExpanded { retryDiscovery(.discoveryHelpExpanded) }
                 } label: {
                     HStack {
                         Text("Developer Mode not showing?")
@@ -405,7 +405,7 @@ struct PhoneSetup: View {
                         if let discoveryIssue {
                             Text(discoveryIssue).font(.footnote).foregroundStyle(.secondary)
                         }
-                        Button(action:retryDiscovery) {
+                        Button(action:{ retryDiscovery(.discoveryRetry) }) {
                             Label("Try showing Developer Mode again",systemImage:"arrow.clockwise")
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth:.infinity,minHeight:36)
@@ -430,7 +430,7 @@ struct PhoneSetup: View {
         }.card()
     }
 
-    private func retryDiscovery() {
+    private func retryDiscovery(_ source: SetupJourney.Recovery) {
         if stage == .pairing {
             guard model.pairing, !model.pairedNow, model.pairingCode != nil,
                   model.pairingAttempt?.canRetryDeveloperMode == true else { return }
@@ -439,7 +439,7 @@ struct PhoneSetup: View {
             model.pairingFailed(.developerModeRetry)
             needsReplacementCode = true
         }
-        journey.record(.recovery(.discoveryRetry))
+        journey.record(.recovery(source))
         retriedDiscovery = true
         helpExpanded = true
         reveal()
