@@ -911,6 +911,10 @@ change(transport + 'NativeSessionBoundary.swift', [
         "pair_setup_response",
         "pair_setup_socket",
         "pair_setup_storage",
+        "pair_setup_record",
+        "pair_setup_provisionalBridge",
+        "pair_setup_commitBridge",
+        "pair_setup_saveDeadline",
         "pair_setup_timeout",'''),
     ('        "pair_setup",', '''        "pair_setup",
         "pair_setup_sent",
@@ -919,6 +923,7 @@ change(transport + 'NativeSessionBoundary.swift', [
         "pair_setup_saving",'''),
 ])
 change(transport + 'PairingOperation.swift', [
+    ('import Foundation', 'import Foundation\nimport Security'),
     ('''    private func persist(
         requestID: NativePersistenceRequestID,
         operation: () async throws -> TargetPairingRecord
@@ -957,7 +962,15 @@ change(transport + 'PairingOperation.swift', [
         }
         let record: TargetPairingRecord
         do {
-            record = try await operation()
+            do {
+                record = try await operation()
+            } catch KeychainDriverError.osStatus(operation: .update, status: errSecNotAvailable) {
+                // Retry one transient Keychain outage. The authenticated M5 upsert
+                // and M6 promotion are idempotent. Never replay the native ack.
+                try await Task.sleep(nanoseconds: 150_000_000)
+                try Task.checkCancellation()
+                record = try await operation()
+            }
         } catch {
             // Preserve the write failure even if the native side has gone away.
             try? await nativeSession.completePersistence(requestID, outcome: .failed)
@@ -985,6 +998,7 @@ change(transport + 'PairingOperation.swift', [
     public enum Reason: String, Sendable {
         case auth, closed, peer, response, socket, storage, timeout, failed, incomplete
         case provisionalWrite, commitWrite, provisionalAck, commitAck
+        case record, provisionalBridge, commitBridge, saveDeadline
     }
     public enum Stage: String, Sendable {
         case handshake = "pair_setup"
@@ -999,7 +1013,8 @@ change(transport + 'PairingOperation.swift', [
 
     public var needsSaveRecovery: Bool {
         switch reason {
-        case .storage, .provisionalWrite, .commitWrite, .provisionalAck, .commitAck: true
+        case .storage, .provisionalWrite, .commitWrite, .provisionalAck, .commitAck,
+             .provisionalBridge, .commitBridge, .saveDeadline: true
         default: false
         }
     }

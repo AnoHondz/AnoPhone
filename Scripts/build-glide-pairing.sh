@@ -145,6 +145,36 @@ patch('Rust/DeviceHubFFI/src/protocol.rs', [
 mod setup;
 
 use std::{\n    collections::'''),
+('    let persist_gate = persistence.clone();', '''    let persist_gate = persistence.clone();
+    // The responder wraps every save error as PairRecordPersistenceFailed.
+    // Keep the first bounded cause locally, never any peer data or raw error.
+    let save_error = std::sync::Arc::new(std::sync::OnceLock::new());
+    let save_detail = save_error.clone();'''),
+('                let persist_gate = persist_gate.clone();', '''                let persist_gate = persist_gate.clone();
+                let detail = save_detail.clone();'''),
+('PeerRecord::from_verified(&peer).map_err(validation_as_idevice)?;',
+ '''PeerRecord::from_verified(&peer).map_err(|error| {
+                            let _ = detail.set("pair_setup_record");
+                            validation_as_idevice(error)
+                        })?;'''),
+('''                        .map_err(|_| {
+                            idevice::IdeviceError::RemotePairing(
+                            idevice::remote_pairing::errors::RemotePairingError::
+                                PairRecordPersistenceFailed,
+                        )
+                        })?''',
+ '''                        .map_err(|_| {
+                            let _ = detail.set("pair_setup_saveDeadline");
+                            idevice::IdeviceError::RemotePairing(
+                                RemotePairingError::PairRecordPersistenceFailed,
+                            )
+                        })?
+                        .inspect_err(|_| {
+                            let _ = detail.set(match kind {
+                                DhEventKind::PairRecordProvisional => "pair_setup_provisionalBridge",
+                                _ => "pair_setup_commitBridge",
+                            });
+                        })'''),
 ('    stage(\n        PAIR_SETUP_TIMEOUT,\n        PublicFailure::new(\n            "pair_setup_failed",\n            "pair_setup",\n            false,\n            "The authenticated Pair Setup exchange failed.",\n        ),',
  '''    let result = tokio::time::timeout(
         PAIR_SETUP_TIMEOUT,'''),
@@ -154,7 +184,15 @@ use std::{\n    collections::'''),
  '''    .await;
     match result {
         Ok(Ok(_)) => {}
-        Ok(Err(error)) => return Err(setup::failure(Some(error), host.setup_stage)),
+        Ok(Err(error)) => {
+            let mut failure = setup::failure(Some(error), host.setup_stage);
+            if failure.code == "pair_setup_storage" {
+                if let Some(&cause) = save_error.get() {
+                    failure.code = cause;
+                }
+            }
+            return Err(failure);
+        }
         Err(_) => return Err(setup::failure(None, host.setup_stage)),
     }
 

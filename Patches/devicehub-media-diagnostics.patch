@@ -1851,15 +1851,17 @@
          case .pairingListenerReady:
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift
-@@ -2,6 +2,52 @@
+@@ -2,6 +2,55 @@
  import DeviceHubDiagnostics
  import DeviceHubPersistence
  import Foundation
++import Security
 +
 +public struct PairSetupFailure: Error {
 +    public enum Reason: String, Sendable {
 +        case auth, closed, peer, response, socket, storage, timeout, failed, incomplete
 +        case provisionalWrite, commitWrite, provisionalAck, commitAck
++        case record, provisionalBridge, commitBridge, saveDeadline
 +    }
 +    public enum Stage: String, Sendable {
 +        case handshake = "pair_setup"
@@ -1874,7 +1876,8 @@
 +
 +    public var needsSaveRecovery: Bool {
 +        switch reason {
-+        case .storage, .provisionalWrite, .commitWrite, .provisionalAck, .commitAck: true
++        case .storage, .provisionalWrite, .commitWrite, .provisionalAck, .commitAck,
++             .provisionalBridge, .commitBridge, .saveDeadline: true
 +        default: false
 +        }
 +    }
@@ -1904,7 +1907,7 @@
  
  /// Owns one explicitly initiated Pairable Host protocol generation.
  actor PairingOperation {
-@@ -108,7 +154,7 @@
+@@ -108,7 +157,7 @@
                  }
              }
              guard didPair else {
@@ -1913,7 +1916,7 @@
              }
              if let cleanupError = await cleanup() {
                  throw cleanupError
-@@ -117,11 +163,21 @@
+@@ -117,11 +166,21 @@
          } catch is CancellationError {
              _ = await cleanup()
              continuation.finish()
@@ -1935,7 +1938,7 @@
              let error = mapNativeFailure(failure)
              await record(error, stage: .pairing)
              _ = await cleanup()
-@@ -210,6 +266,7 @@
+@@ -210,6 +269,7 @@
              let pairing = try verifiedM5(peer, verifiedAt: now())
              let record = try await persist(
                  requestID: requestID,
@@ -1943,7 +1946,7 @@
                  operation: {
                      try await persistence.saveVerifiedM5(pairing)
                  }
-@@ -226,6 +283,7 @@
+@@ -226,6 +286,7 @@
              }
              let record = try await persist(
                  requestID: requestID,
@@ -1951,7 +1954,7 @@
                  operation: {
                      try await persistence.commitM6(
                          peer.deviceID,
-@@ -247,7 +305,7 @@
+@@ -247,7 +308,7 @@
              await observeMilestone(.pairingCompleted)
  
          case let .failed(failure):
@@ -1960,7 +1963,7 @@
  
          case .cancelled:
              throw CancellationError()
-@@ -258,6 +316,7 @@
+@@ -258,6 +319,7 @@
          case .displayFirstFrame,
               .displayGeometry,
               .inputReady,
@@ -1968,7 +1971,7 @@
               .rsdReady,
               .screenshot:
              throw DeviceHubError.secureConnectionFailed
-@@ -282,31 +341,27 @@
+@@ -282,31 +344,35 @@
  
      private func persist(
          requestID: NativePersistenceRequestID,
@@ -1988,7 +1991,15 @@
 -            return record
 -        } catch let failure as NativeSessionFailure {
 -            throw mapNativeFailure(failure)
-+            record = try await operation()
++            do {
++                record = try await operation()
++            } catch KeychainDriverError.osStatus(operation: .update, status: errSecNotAvailable) {
++                // Retry one transient Keychain outage. The authenticated M5 upsert
++                // and M6 promotion are idempotent. Never replay the native ack.
++                try await Task.sleep(nanoseconds: 150_000_000)
++                try Task.checkCancellation()
++                record = try await operation()
++            }
          } catch {
 -            do {
 -                try await nativeSession.completePersistence(
@@ -2028,7 +2039,7 @@
              return try .event(
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
-@@ -171,6 +171,13 @@
+@@ -171,6 +171,17 @@
          "orientation_query_failed",
          "pair_record_commit_failed",
          "pair_setup_failed",
@@ -2038,11 +2049,15 @@
 +        "pair_setup_response",
 +        "pair_setup_socket",
 +        "pair_setup_storage",
++        "pair_setup_record",
++        "pair_setup_provisionalBridge",
++        "pair_setup_commitBridge",
++        "pair_setup_saveDeadline",
 +        "pair_setup_timeout",
          "pair_verify_failed",
          "pairing_listener_accept_failed",
          "pairing_listener_address_failed",
-@@ -229,6 +236,10 @@
+@@ -229,6 +240,10 @@
          "native_boundary",
          "pair_record_persistence",
          "pair_setup",
@@ -2053,7 +2068,7 @@
          "pair_verify",
          "pair_verify_m2_authentication",
          "pair_verify_m2_decryption",
-@@ -472,7 +483,7 @@
+@@ -472,7 +487,7 @@
              peerIdentifier,
              maximumUTF8Length: 256
          )
@@ -2062,7 +2077,7 @@
              displayName,
              maximumUTF8Length: 256
          )
-@@ -621,6 +632,21 @@
+@@ -621,6 +636,21 @@
  }
  
  enum NativeSessionValidation {

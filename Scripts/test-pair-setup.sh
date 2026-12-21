@@ -28,6 +28,10 @@ for (commit, ack, reason) in [(false,false,"provisionalWrite"), (true,false,"com
     precondition(PairSetupFailure(NativeSessionFailure(code:"pair_setup_" + reason, stage:"pair_setup_saving", retryable:false)) == nil)
 }
 precondition(PairSetupFailure(NativeSessionFailure(code:"pair_setup_storage", stage:"pair_setup_saving", retryable:false))?.needsSaveRecovery == true)
+for category in ["record", "provisionalBridge", "commitBridge", "saveDeadline"] {
+    let detail = PairSetupFailure(NativeSessionFailure(code:"pair_setup_" + category, stage:"pair_setup_saving", retryable:false))
+    precondition(detail?.reason.rawValue == category && detail?.needsSaveRecovery == (category != "record"))
+}
 precondition(!PairSetupFailure.incomplete.needsSaveRecovery)
 precondition(PairSetupFailure.incomplete.reason == .incomplete)
 print("Pair setup categories and unknown-value filtering passed")
@@ -39,6 +43,7 @@ swift "$tmp/main.swift"
 {
     sed -n '/^import Foundation/,/^for stage in /{ /^for stage in /!p; }' "$tmp/main.swift"
     cat <<'SWIFT'
+import Security
 typealias TargetPairingRecord = Int
 typealias NativePersistenceRequestID = Int
 enum DeviceHubError: Error { case secureConnectionFailed }
@@ -55,10 +60,29 @@ final class Channel {
 struct Probe {
     let nativeSession: Channel?
 SWIFT
+    driver=.build/devicehub/Packages/DeviceHubKit/Sources/DeviceHubPersistence/KeychainDriver.swift
+    sed -n '/^public enum KeychainOperation:/,/^}/p; /^public enum KeychainDriverError:/,/^}/p' "$driver"
     sed -n '/^    private func persist(/,/^    }$/p' "$transport/PairingOperation.swift"
     cat <<'SWIFT'
     static func check() async {
         for committing in [false,true] {
+            for (status, failures, attempts) in [(errSecNotAvailable,1,2), (errSecNotAvailable,2,2),
+                                                  (errSecItemNotFound,1,1), (errSecAuthFailed,1,1)] {
+                let channel = Channel()
+                var calls = 0
+                do {
+                    let value = try await Probe(nativeSession:channel).persist(requestID:7, committing:committing) {
+                        calls += 1
+                        if calls <= failures { throw KeychainDriverError.osStatus(operation:.update,status:status) }
+                        return 42
+                    }
+                    precondition(value == 42 && attempts > failures && channel.outcomes == [.succeeded])
+                } catch let detail as PairSetupFailure {
+                    precondition(attempts <= failures && channel.outcomes == [.failed])
+                    precondition(detail.reason == (committing ? .commitWrite : .provisionalWrite))
+                } catch { fatalError("Unexpected retry result") }
+                precondition(calls == attempts)
+            }
             for loseAck in [false,true] {
                 for writeFailed in [false,true] {
                     let channel = Channel()
