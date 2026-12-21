@@ -61,7 +61,11 @@ categories appear in setup feedback. Compare pair_background_seconds and
 pair_background_remaining_seconds where available. Remaining time is an iOS
 estimate. A closed socket after pair_setup_sent means the challenge was sent
 but no complete response arrived. An auth result alone cannot identify a typo.
-Keep backgroundExpired, cancellation and discoveryStalled separate.
+Keep backgroundExpired, backgroundDenied, cancellation and discoveryStalled separate.
+On 107, backgroundDenied means iOS refused the ordinary lease when the app entered
+the background. A rejected request while inactive alone no longer ends pairing.
+Pairing Background Work / expired measures the continued task separately. Do not
+add that count to Setup Blocked / backgroundExpired. Both may describe one attempt.
 
 Run Scripts/test-pair-setup.sh after bootstrapping DeviceHub. After building
 the native framework, run cargo test --locked --lib protocol::setup from

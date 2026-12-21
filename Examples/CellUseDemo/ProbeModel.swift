@@ -1116,11 +1116,13 @@ final class ProbeModel {
 
     // Request time as the app resigns active, before Settings takes over.
     func prepareForSettings() {
-        if pairing && !pairedNow { beginBackgroundLease() }
+        // Inactive also covers temporary interruptions. If the early request
+        // fails, sceneChanged will check again at the actual background transition.
+        if pairing && !pairedNow { beginBackgroundLease(preflight: true) }
     }
 
     private var leaseID: UUID?
-    private func beginBackgroundLease() {
+    private func beginBackgroundLease(preflight: Bool = false) {
         guard !pairingWork.running, backgroundLease == .invalid else { return }
         let generation = evidence.generation
         let id = UUID()
@@ -1143,8 +1145,8 @@ final class ProbeModel {
         }
         if backgroundLease == .invalid {
             leaseID = nil
-            if pairing && !pairedNow {
-                pairingFailed(.backgroundExpired)
+            if !preflight && pairing && !pairedNow {
+                pairingFailed(.backgroundDenied)
                 pairingTask?.cancel()
             }
             return

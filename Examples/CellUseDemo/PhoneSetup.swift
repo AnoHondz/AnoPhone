@@ -67,7 +67,7 @@ struct PhoneSetup: View {
             let attempt = model.pairingAttempt
             let reachedPeer = attempt?.phase == .peerConnected || attempt?.phase == .saving ||
                 attempt?.phase == .saved || attempt?.phase == .ready
-            let expired = attempt?.failure == .backgroundExpired || attempt?.failure == .timedOut ||
+            let expired = attempt?.failure == .backgroundDenied || attempt?.failure == .backgroundExpired || attempt?.failure == .timedOut ||
                 attempt?.expired() == true
             if let event = handoff.resume(waitingForPeer: waitingForPeer, reachedPeer: reachedPeer, expired: expired) {
                 journey.record(.handoff(event))
@@ -312,7 +312,7 @@ struct PhoneSetup: View {
         case .expired:
             VStack(alignment:.leading,spacing:14) {
                 item("1.circle.fill","Get a new code","Tap the button below and wait for your new six-digit code.")
-                item("2.circle.fill","Return to Settings","In Developer Mode, select “Pair with SkyPhone” again and enter the new code.")
+                item("2.circle.fill","Return to Settings","Tap “Pair with SkyPhone” again. Use the new code only when asked for a pairing code.")
             }.card()
         case .pair, .pairing:
             if let code = model.pairingCode, stage == .pairing {
@@ -342,19 +342,16 @@ struct PhoneSetup: View {
                     if stage == .pair {
                         item("1.circle.fill","Get Settings ready","Open Settings → Privacy & Security → Developer Mode. Leave it on that screen and come back here.")
                     } else {
-                        item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode.")
+                        item("gearshape.fill","Switch to Settings now","In Developer Mode, tap “Pair with SkyPhone”.")
                     }
                     Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight:44).padding(.leading,38)
                         .accessibilityHint("Tries to make Developer Mode appear in Settings.")
-                    Divider()
                     if stage == .pair {
+                        Divider()
                         item("2.circle.fill","Start pairing here","Remember the six digits, switch straight back to Settings and tap “Pair with SkyPhone” under Other Devices.")
                         item("3.circle.fill","Check the prompt","“Enter Passcode” asks for your usual \(deviceName) unlock passcode. Use the six digits from \(appName) only for the pairing code. Then come back here.")
-                    } else {
-                        item("2.circle.fill","Select SkyPhone","Under Other Devices, tap “Pair with SkyPhone”. If asked for a passcode, use the one that unlocks this iPhone.")
-                        item("3.circle.fill","Enter the pairing code","When asked for a pairing code, use the six digits from \(appName). Then return here.")
                     }
                 }.card()
             }
@@ -704,8 +701,9 @@ struct PhoneSetup: View {
                     return
                 }
                 switch model.pairingAttempt?.failure {
-                case .backgroundExpired:
-                    journey.record(.blocked(.backgroundExpired))
+                case .backgroundDenied, .backgroundExpired:
+                    let denied = model.pairingAttempt?.failure == .backgroundDenied
+                    journey.record(.blocked(denied ? .backgroundDenied : .backgroundExpired))
                     // Only replace an issued challenge, never a pending keychain write.
                     guard model.pairingAttempt?.canRefreshCode == true else {
                         fail("Pairing was interrupted. Try pairing again.",pair:true)
