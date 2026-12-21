@@ -69,6 +69,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     @ObservationIgnored private var recordedFirstPhoneAction = false
     private(set) var message = ""
     private(set) var note: SessionNote?
+    private var recovery = ScreenRecovery()
     private var lastHelp: (text:String, time:Double)?
     private var lastServerReplyAt = -Double.infinity
     private var noteExpiry: Task<Void,Never>?
@@ -146,6 +147,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     private func clearNotes() {
+        recovery = ScreenRecovery()
         lastHelp = nil
         lastServerReplyAt = -Double.infinity
         acceptingNotesSince = .infinity
@@ -735,6 +737,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             func flushReply() {
                 guard let reply = batchReply else { return }
                 batchReply = nil
+                guard !recovery.suppresses(reply,at:arrival) else { return }
                 display(reply,arrival:arrival)
                 ReplyInbox.shared.receive(SavedReply(id:UUID(),date:Date(),note:reply))
             }
@@ -833,6 +836,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         func flushReply() {
             guard let reply = batchReply else { return }
             batchReply = nil
+            guard !recovery.suppresses(reply,at:arrival) else { return }
             display(reply,arrival:arrival)
             ReplyInbox.shared.receive(SavedReply(id:UUID(),date:Date(),note:reply))
         }
@@ -1065,7 +1069,6 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
                 try Task.checkCancellation()
                 if inputs > before && streaming {
-                    lastHelp = nil
                     if note?.kind == .help || note?.kind == .done { display(nil) }
                 }
                 if (navigated || tapped) && streaming {
@@ -1087,7 +1090,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     }
                     // Slow captures may not have produced a comparable pair yet.
                     // Allow one bounded recovery for any input, waking on publication.
-                    if feedback.pending == sentAt, streaming, confirmation?.unchanged == false {
+                    if feedback.pending == sentAt, streaming, confirmation?.needsRecovery == true {
                         try await frameGate.wait(until:timeout.advanced(by:.milliseconds(2600))) {
                             feedback.pending == sentAt && streaming
                         }
@@ -1109,6 +1112,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         issue = .screenChanged
                         throw GlideError("Observation interrupted.")
                     }
+                    // Delivery alone does not prove the previous problem cleared.
+                    lastHelp = nil
+                    recovery = ScreenRecovery()
                     screenDelay = Date().timeIntervalSince(sentAt)
                 }
                 let outcome: GlideReport.Result = unconfirmed ? .deliveryFailed : (inputs > before ? .accepted : .processed)
@@ -1132,14 +1138,17 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     }
                 }
                 diagnostics.record(actionKind,issue,since:began,arrival:arrival,scroll:scrollStep,link:linkPath,pickupMs:pickupMs,serviceMs:serviceMs)
-                if launch == nil && streaming && arrival >= acceptingNotesSince && !checking {
+                if streaming && arrival >= acceptingNotesSince && !checking {
                     switch issue {
-                    case .unsupported, .invalidAction: display(SessionNote(.help,"I can’t perform that action on this iPhone."))
-                    case .deliveryFailed, .inputUnavailable: display(SessionNote(.help,"I couldn’t control this screen. Try again."))
-                    case .noVisibleChange:
-                        let message = verticalScroll || scrollStep != nil ? "The page didn’t scroll." : "The screen hasn’t changed."
-                        display(SessionNote(.help,message))
-                    case .frameTimeout: display(SessionNote(.help,"I couldn’t see an updated screen."))
+                    case .unsupported,
+                         .invalidAction where actionKind != .click:
+                        if launch == nil { display(SessionNote(.help,"I can’t perform that action on this iPhone.")) }
+                    case .invalidAction, .inputUnavailable, .frameTimeout, .screenChanged, .noVisibleChange,
+                         .deliveryFailed where launch == nil:
+                        if note?.kind == .progress { display(nil) }
+                        if recovery.missed(at:ProcessInfo.processInfo.systemUptime) {
+                            display(SessionNote(.help,"Check the last action on your phone before continuing."))
+                        }
                     default: break
                     }
                 }
