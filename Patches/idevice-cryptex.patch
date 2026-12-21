@@ -327,7 +327,7 @@
 +}
 --- /dev/null
 +++ b/Vendor/idevice/idevice/src/services/cryptexd.rs
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,459 @@
 +//! `cryptexd` over RemoteXPC (`com.apple.security.cryptexd.remote`).
 +
 +use std::borrow::Cow;
@@ -675,6 +675,7 @@
 +    provider: &mut impl crate::provider::RsdProvider,
 +    handshake: &mut crate::rsd::RsdHandshake,
 +    assets: &Cryptex1Assets,
++    stale: Option<&InstalledCryptex>,
 +    progress: impl Fn(InstallStage),
 +) -> Result<InstalledCryptex, IdeviceError> {
 +    use crate::RsdService as _;
@@ -713,18 +714,31 @@
 +        .ok_or(CryptexdError::MissingField("Cryptex1,Ticket"))?
 +        .to_vec();
 +
++    let request = CryptexInstallRequest::new(
++        assets.image.clone(), assets.trustcache.clone(), im4m,
++        assets.info.clone(), assets.volumehash.clone(), assets.cryptex1_properties()?,
++    );
 +    progress(InstallStage::Transfer);
-+    let result = client(provider, handshake)
-+        .await?
-+        .install(CryptexInstallRequest::new(
-+            assets.image.clone(),
-+            assets.trustcache.clone(),
-+            im4m,
-+            assets.info.clone(),
-+            assets.volumehash.clone(),
-+            assets.cryptex1_properties()?,
-+        ))
-+        .await;
++    // A ticket and all verified assets must be ready before removing a stale
++    // registration. Never remove a mounted image or a changed registration.
++    let current = installed_ddi(provider, handshake).await?;
++    if let Some(old) = stale {
++        if current.as_ref() != Some(old) || old.version.trim().is_empty() {
++            return Err(IdeviceError::UnexpectedResponse("DDI registration changed".into()));
++        }
++        require_empty_mounts(provider, handshake).await?;
++        let mut argv = Dictionary::new();
++        argv.insert("remote-cryptex-identifier".into(), XPCObject::String("com.apple.MobileAsset.DDI".into()));
++        argv.insert("remote-cryptex-version".into(), XPCObject::String(old.version.clone()));
++        client(provider, handshake).await?.invoke("uninstall", argv).await?;
++        if installed_ddi(provider, handshake).await?.is_some() {
++            return Err(IdeviceError::UnexpectedResponse("DDI registration remains".into()));
++        }
++    } else if let Some(existing) = current {
++        return Ok(existing);
++    }
++    require_empty_mounts(provider, handshake).await?;
++    let result = client(provider, handshake).await?.install(request).await;
 +
 +    if result.is_ok() { progress(InstallStage::Confirm); }
 +    // Never submit an install twice if the reply was lost.
@@ -738,6 +752,20 @@
 +#[derive(Debug, Clone, Copy)]
 +pub enum InstallStage { Identifiers, Signing, Transfer, Confirm }
 +
++/// CopyDevices is the mount inventory. LookupImage can retain a signature
++/// after an unmount. Treat even unrecognized mount entries as occupied.
++pub async fn require_empty_mounts(
++    provider: &mut impl crate::provider::RsdProvider,
++    handshake: &mut crate::rsd::RsdHandshake,
++) -> Result<(), IdeviceError> {
++    use crate::{RsdService as _, services::mobile_image_mounter::ImageMounter};
++    let mut mounter = ImageMounter::connect_rsd(provider, handshake).await?;
++    if !mounter.copy_devices().await?.is_empty() {
++        return Err(IdeviceError::UnexpectedResponse("Mount inventory occupied".into()));
++    }
++    Ok(())
++}
++
 +/// The installed DeveloperDiskImage cryptex, if there is one.
 +#[cfg(feature = "rsd")]
 +pub async fn installed_ddi(
@@ -748,11 +776,16 @@
 +
 +    let client: CryptexdClient<Box<dyn ReadWrite>> =
 +        CryptexdClient::connect_rsd(provider, handshake).await?;
-+    Ok(client
++    let mut matches = client
 +        .copy_installed()
 +        .await?
 +        .into_iter()
-+        .find(|c| c.identifier == obf!("com.apple.MobileAsset.DDI")))
++        .filter(|c| c.identifier == obf!("com.apple.MobileAsset.DDI"));
++    let first = matches.next();
++    if matches.next().is_some() {
++        return Err(IdeviceError::UnexpectedResponse("Ambiguous DDI inventory".into()));
++    }
++    Ok(first)
 +}
 --- a/Vendor/idevice/idevice/src/services/mod.rs
 +++ b/Vendor/idevice/idevice/src/services/mod.rs

@@ -16,18 +16,12 @@ final class DiscoveryTests: XCTestCase {
             let phoneControl = app.buttons["Phone control"]
             XCTAssertTrue(phoneControl.waitForExistence(timeout: 5))
             phoneControl.tap()
-            XCTAssertTrue(app.buttons["Developer Mode missing?"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["VPN configuration"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Continue"].exists)
-            XCTAssertFalse(app.buttons["Developer Mode is on"].exists)
-            XCTAssertFalse(app.buttons["Show me how"].exists)
-            XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
-            XCTAssertTrue(app.staticTexts["Return to SkyPhone"].exists)
+            XCTAssertFalse(app.staticTexts["Turn on Developer Mode"].exists)
             XCTAssertFalse(app.buttons["Start pairing"].exists)
         }
         openFirstRunSetup()
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["VPN configuration"].waitForExistence(timeout: 5))
         app.buttons["Close"].tap()
         openFirstRunSetup()
         app.buttons["Close"].tap()
@@ -39,6 +33,7 @@ final class DiscoveryTests: XCTestCase {
         continueAfterFailure = false
         let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
         let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-simulateSetupVPN"]
         app.launch()
         func tap(_ label: String) {
             let button = app.buttons[label]
@@ -47,16 +42,30 @@ final class DiscoveryTests: XCTestCase {
         }
         tap("Settings")
         tap("Phone control")
-        tap("Developer Mode missing?")
+        tap("Continue")
+        let help = "Developer Mode not showing?"
+        let retry = "Try showing Developer Mode again"
+        XCTAssertTrue(app.buttons[help].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons[retry].exists)
+        XCTAssertFalse(app.buttons["Still missing?"].exists)
+        tap(help)
+        XCTAssertTrue(app.buttons[retry].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Check Settings again"].waitForExistence(timeout: 5))
         let retryPath = NSPredicate(format: "label CONTAINS %@", "Reopen Settings → Privacy & Security → Developer Mode")
         XCTAssertTrue(app.staticTexts.matching(retryPath).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Try using a Mac"].exists)
+        tap(help)
+        XCTAssertTrue(app.buttons[retry].waitForNonExistence(timeout: 5))
+        tap(help)
+        tap(retry)
         tap("Report setup issue")
+        let details = app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS %@", "discoveryHelpExpanded", "discoveryRetry")).firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout:5))
         let send = app.buttons["Send setup report"]
+        // A compact screen presents the report at half height with lazy form rows.
+        for _ in 0..<3 where !send.exists { app.swipeUp() }
         XCTAssertTrue(send.waitForExistence(timeout:5))
         XCTAssertTrue(send.isEnabled)
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "discoveryRetry")).firstMatch.exists)
         app.navigationBars["Review setup report"].buttons["Close"].tap()
         tap("Still missing?")
         XCTAssertTrue(app.staticTexts["Try using a Mac"].waitForExistence(timeout: 5))
@@ -69,7 +78,8 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Still missing?"].exists)
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         tap("Continue")
-        XCTAssertTrue(app.staticTexts["VPN configuration"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Start pairing"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
     }
 
     #endif
@@ -111,18 +121,22 @@ final class DiscoveryTests: XCTestCase {
         }
         tap(app.buttons["Settings"])
         tap(app.buttons["Phone control"])
+        // Requires a previously approved tunnel profile on the test device.
+        if app.staticTexts["VPN configuration"].waitForExistence(timeout: 2) {
+            tap(app.buttons["Continue"])
+        }
         let spring = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let alert = spring.alerts.firstMatch
         if alert.buttons["Allow"].waitForExistence(timeout: 3),
            alert.label.localizedCaseInsensitiveContains("local network") {
             alert.buttons["Allow"].tap()
         }
-        XCTAssertTrue(app.buttons["Continue"].exists)
+        XCTAssertTrue(app.buttons["Developer Mode not showing?"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         settings.activate()
         XCTAssertTrue(host.waitForExistence(timeout: 22))
         app.activate()
-        tap(app.buttons["Developer Mode missing?"])
+        tap(app.buttons["Developer Mode not showing?"])
         XCTAssertTrue(app.buttons["Still missing?"].waitForExistence(timeout: 5))
         settings.activate()
         XCTAssertTrue(host.waitForExistence(timeout: 22))

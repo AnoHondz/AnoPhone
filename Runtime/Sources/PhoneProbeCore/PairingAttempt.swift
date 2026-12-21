@@ -12,6 +12,7 @@ public struct PairingAttempt: Sendable {
 
     public private(set) var phase: Phase = .starting
     public private(set) var failure: Failure?
+    public var continuedProcessingGranted = false
     private let started: ContinuousClock.Instant
     private var phaseStart: ContinuousClock.Instant
 
@@ -37,7 +38,7 @@ public struct PairingAttempt: Sendable {
         let duration = phaseStart.duration(to: now)
         switch phase {
         case .starting: return duration >= .seconds(20)
-        case .codeShown, .peerConnected: return duration >= .seconds(120)
+        case .codeShown, .peerConnected: return duration >= .seconds(continuedProcessingGranted ? 150 : 120)
         // DeviceHub owns the persistence deadline. Never tear down a write
         // because the UI hid the code or the user spent time in Settings.
         case .saving, .saved, .ready: return false

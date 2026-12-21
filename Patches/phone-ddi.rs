@@ -250,10 +250,10 @@ mod phone_ddi {
         Ok(Cryptex1Assets::from_parts(image, trust, info, hash, identity.clone()))
     }
 
-    async fn image_present(
+    async fn inventory(
         provider: &mut impl RsdProvider,
         handshake: &mut RsdHandshake,
-    ) -> Result<bool, PublicFailure> {
+    ) -> Result<Option<cryptexd::InstalledCryptex>, PublicFailure> {
         let installed = tokio::time::timeout(
             DEVELOPER_READINESS_TIMEOUT,
             cryptexd::installed_ddi(provider, handshake),
@@ -261,7 +261,16 @@ mod phone_ddi {
         .await
         .map_err(|_| developer_image_connection_failed())?
         .map_err(|_| developer_image_connection_failed())?;
-        Ok(installed.is_some())
+        Ok(installed)
+    }
+
+    // A partially available control stack is never a reason to remove an image.
+    fn has_registered_controls(
+        before: Option<&cryptexd::InstalledCryptex>,
+        handshake: &RsdHandshake,
+    ) -> bool {
+        before.is_some() && [SCREENSHOT_SERVICE, UNIVERSAL_HID_SERVICE, INDIGO_HID_SERVICE, ORIENTATION_SERVICE]
+            .iter().any(|name| handshake.services.contains_key(*name))
     }
 
     pub(super) async fn prepare(
@@ -281,8 +290,14 @@ mod phone_ddi {
             .iter()
             .all(|key| features.iter().any(|v| v == key))
         });
-        if image_present(provider, handshake).await? {
+        let before = inventory(provider, handshake).await?;
+        if has_registered_controls(before.as_ref(), handshake) {
             return Ok(DeveloperReady);
+        }
+        // Installed and mounted are independent after a manual unmount.
+        // Require a successful, empty mount inventory before offering repair.
+        if cryptexd::require_empty_mounts(provider, handshake).await.is_err() {
+            return Err(developer_image_incompatible());
         }
         if !supported {
             return Err(developer_image_incompatible());
@@ -299,13 +314,14 @@ mod phone_ddi {
                 InstallStage::Confirm => Stage::Confirm,
             });
         };
-        // Xcode or another session may have installed it during the download.
-        if image_present(provider, handshake).await? {
-            return Ok(DeveloperReady);
+        let after = inventory(provider, handshake).await?;
+        if before != after {
+            return Err(developer_image_incompatible());
         }
-        // install_ddi obtains a fresh nonce, requests Apple's ticket and
-        // re-queries the installed list. Never remove a pre-existing image.
-        if let Err(error) = cryptexd::install_ddi(provider, handshake, &bundle, progress).await {
+        if let Err(error) = cryptexd::install_ddi(provider, handshake, &bundle, before.as_ref(), progress).await {
+            // A failed repair may already have removed the stale registration.
+            // Always start with fresh inventories on the next explicit attempt.
+            if before.is_some() { return Err(developer_image_incompatible()); }
             if !matches!(error, IdeviceError::Socket(_) | IdeviceError::ImageNotMounted) {
                 return Err(developer_image_incompatible());
             }
@@ -318,7 +334,7 @@ mod phone_ddi {
             ).await.map_err(|_| developer_image_unavailable())?
                 .map_err(|_| developer_image_unavailable())?;
             if installed.is_none() {
-                cryptexd::install_ddi(provider, handshake, &bundle, progress)
+                cryptexd::install_ddi(provider, handshake, &bundle, None, progress)
                     .await
                     .map_err(|_| developer_image_unavailable())?;
             }
@@ -330,6 +346,26 @@ mod phone_ddi {
     mod tests {
         use super::*;
         static TEST_OWNER: Mutex<()> = Mutex::new(());
+        #[test]
+        fn registration_without_services_still_needs_a_mount_check() {
+            let image = cryptexd::InstalledCryptex {
+                identifier: "com.apple.MobileAsset.DDI".into(), version: "1".into(),
+            };
+            let mut peer = RsdHandshake {
+                services: Default::default(), protocol_version: 1,
+                properties: Default::default(), uuid: String::new(),
+            };
+            assert!(!has_registered_controls(Some(&image), &peer));
+            for name in [SCREENSHOT_SERVICE, UNIVERSAL_HID_SERVICE, INDIGO_HID_SERVICE, ORIENTATION_SERVICE] {
+                peer.services.clear();
+                peer.services.insert(name.into(), idevice::rsd::RsdService {
+                    entitlement: String::new(), port: 1, uses_remote_xpc: true,
+                    features: None, service_version: None,
+                });
+                assert!(has_registered_controls(Some(&image), &peer));
+            }
+        }
+
         #[test]
         fn missing_image_requires_an_unambiguous_inventory() {
             use plist::{Dictionary, Value};

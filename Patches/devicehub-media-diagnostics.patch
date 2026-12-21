@@ -282,6 +282,15 @@
  /// Result of configuring the caller-owned video receiver.
 --- a/Rust/DeviceHubFFI/src/model.rs
 +++ b/Rust/DeviceHubFFI/src/model.rs
+@@ -199,7 +199,7 @@
+             peer_identifier: peer.pairing_identifier.clone(),
+             peer_public_key: peer.long_term_public_key,
+             peer_alternate_irk,
+-            display_name: peer.peer.name.clone(),
++            display_name: peer_display_name(&peer.peer.name).to_owned(),
+             product_type: peer.peer.model.clone(),
+             completion: DhPairingCompletion::Provisional,
+         };
 @@ -348,6 +348,7 @@
  /// Copied operation-specific state for an authenticated remote session.
  #[derive(Clone, Debug)]
@@ -305,10 +314,27 @@
              value if value == crate::abi::DhRemoteOperation::Screenshot as u32 => {
                  if !offer.is_empty() {
                      return Err(ValidationError::new(
-@@ -947,6 +956,16 @@
-         );
-     }
+@@ -731,6 +740,14 @@
+     Ok(text.to_owned())
+ }
  
++fn peer_display_name(name: &str) -> &str {
++    if require_owned_text(name, MAX_DISPLAY_NAME_BYTES, "Invalid display name.").is_ok() {
++        name
++    } else {
++        "iPhone"
++    }
++}
++
+ fn require_owned_text(
+     text: &str,
+     maximum: usize,
+@@ -945,6 +962,16 @@
+             .is_err(),
+             "Pair Verify discovery must not retain media state"
+         );
++    }
++
 +    #[test]
 +    fn screenshot_probe_preserves_authentication_and_rejects_media_offers() {
 +        let mode = crate::abi::DhRemoteOperation::ScreenshotProbe as u32;
@@ -317,11 +343,9 @@
 +                         RemoteMode::ScreenshotProbe));
 +        assert!(copy_remote_operation(mode, &[3; 6], &[]).is_err());
 +        assert!(copy_remote_operation(mode, &tag, b"unexpected-media-offer").is_err());
-+    }
-+
-     fn matching_auth_tag() -> [u8; 6] {
-         compute_auth_tag(&[2; 16], "2C59A560-57EB-48FA-8287-482A30ADE1A1")
      }
+ 
+     fn matching_auth_tag() -> [u8; 6] {
 --- a/Rust/DeviceHubFFI/src/session.rs
 +++ b/Rust/DeviceHubFFI/src/session.rs
 @@ -153,6 +153,7 @@
@@ -1827,14 +1851,17 @@
          case .pairingListenerReady:
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift
-@@ -2,6 +2,37 @@
+@@ -2,6 +2,55 @@
  import DeviceHubDiagnostics
  import DeviceHubPersistence
  import Foundation
++import Security
 +
 +public struct PairSetupFailure: Error {
 +    public enum Reason: String, Sendable {
 +        case auth, closed, peer, response, socket, storage, timeout, failed, incomplete
++        case provisionalWrite, commitWrite, provisionalAck, commitAck
++        case record, provisionalBridge, commitBridge, saveDeadline
 +    }
 +    public enum Stage: String, Sendable {
 +        case handshake = "pair_setup"
@@ -1847,6 +1874,20 @@
 +    public let reason: Reason
 +    public let stage: Stage
 +
++    public var needsSaveRecovery: Bool {
++        switch reason {
++        case .storage, .provisionalWrite, .commitWrite, .provisionalAck, .commitAck,
++             .provisionalBridge, .commitBridge, .saveDeadline: true
++        default: false
++        }
++    }
++
++    fileprivate static func persistence(committing: Bool, ack: Bool) -> Self {
++        let reason: Reason = ack ? (committing ? .commitAck : .provisionalAck)
++                                 : (committing ? .commitWrite : .provisionalWrite)
++        return Self(reason: reason, stage: .saving)
++    }
++
 +    static let incomplete = Self(reason: .incomplete, stage: .stream)
 +
 +    private init(reason: Reason, stage: Stage) {
@@ -1858,6 +1899,7 @@
 +        let prefix = "pair_setup_"
 +        guard failure.code.hasPrefix(prefix),
 +              let reason = Reason(rawValue: String(failure.code.dropFirst(prefix.count))),
++              !([Reason.provisionalWrite, .commitWrite, .provisionalAck, .commitAck].contains(reason)),
 +              let stage = Stage(rawValue: failure.stage) else { return nil }
 +        self.init(reason: reason, stage: stage)
 +    }
@@ -1865,7 +1907,7 @@
  
  /// Owns one explicitly initiated Pairable Host protocol generation.
  actor PairingOperation {
-@@ -108,7 +139,7 @@
+@@ -108,7 +157,7 @@
                  }
              }
              guard didPair else {
@@ -1874,7 +1916,7 @@
              }
              if let cleanupError = await cleanup() {
                  throw cleanupError
-@@ -117,11 +148,21 @@
+@@ -117,11 +166,21 @@
          } catch is CancellationError {
              _ = await cleanup()
              continuation.finish()
@@ -1896,7 +1938,23 @@
              let error = mapNativeFailure(failure)
              await record(error, stage: .pairing)
              _ = await cleanup()
-@@ -247,7 +288,7 @@
+@@ -210,6 +269,7 @@
+             let pairing = try verifiedM5(peer, verifiedAt: now())
+             let record = try await persist(
+                 requestID: requestID,
++                committing: false,
+                 operation: {
+                     try await persistence.saveVerifiedM5(pairing)
+                 }
+@@ -226,6 +286,7 @@
+             }
+             let record = try await persist(
+                 requestID: requestID,
++                committing: true,
+                 operation: {
+                     try await persistence.commitM6(
+                         peer.deviceID,
+@@ -247,7 +308,7 @@
              await observeMilestone(.pairingCompleted)
  
          case let .failed(failure):
@@ -1905,7 +1963,7 @@
  
          case .cancelled:
              throw CancellationError()
-@@ -258,6 +299,7 @@
+@@ -258,6 +319,7 @@
          case .displayFirstFrame,
               .displayGeometry,
               .inputReady,
@@ -1913,6 +1971,60 @@
               .rsdReady,
               .screenshot:
              throw DeviceHubError.secureConnectionFailed
+@@ -282,31 +344,35 @@
+ 
+     private func persist(
+         requestID: NativePersistenceRequestID,
++        committing: Bool,
+         operation: () async throws -> TargetPairingRecord
+     ) async throws -> TargetPairingRecord {
+         guard let nativeSession else {
+             throw DeviceHubError.secureConnectionFailed
+         }
++        let record: TargetPairingRecord
+         do {
+-            let record = try await operation()
+-            try await nativeSession.completePersistence(
+-                requestID,
+-                outcome: .succeeded
+-            )
+-            return record
+-        } catch let failure as NativeSessionFailure {
+-            throw mapNativeFailure(failure)
++            do {
++                record = try await operation()
++            } catch KeychainDriverError.osStatus(operation: .update, status: errSecNotAvailable) {
++                // Retry one transient Keychain outage. The authenticated M5 upsert
++                // and M6 promotion are idempotent. Never replay the native ack.
++                try await Task.sleep(nanoseconds: 150_000_000)
++                try Task.checkCancellation()
++                record = try await operation()
++            }
+         } catch {
+-            do {
+-                try await nativeSession.completePersistence(
+-                    requestID,
+-                    outcome: .failed
+-                )
+-            } catch {
+-                throw DeviceHubError.secureConnectionFailed
+-            }
+-            throw DeviceHubError.corruptPairingRecord
+-        }
++            // Preserve the write failure even if the native side has gone away.
++            try? await nativeSession.completePersistence(requestID, outcome: .failed)
++            throw PairSetupFailure.persistence(committing: committing, ack: false)
++        }
++        do {
++            try await nativeSession.completePersistence(requestID, outcome: .succeeded)
++        } catch {
++            // The record exists. Never send a conflicting second acknowledgement.
++            throw PairSetupFailure.persistence(committing: committing, ack: true)
++        }
++        return record
+     }
+ 
+     private func cleanup() async -> DeviceHubError? {
 --- a/Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift
 +++ b/Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift
 @@ -193,6 +193,9 @@
@@ -1927,7 +2039,7 @@
              return try .event(
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
 +++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
-@@ -171,6 +171,13 @@
+@@ -171,6 +171,17 @@
          "orientation_query_failed",
          "pair_record_commit_failed",
          "pair_setup_failed",
@@ -1937,11 +2049,15 @@
 +        "pair_setup_response",
 +        "pair_setup_socket",
 +        "pair_setup_storage",
++        "pair_setup_record",
++        "pair_setup_provisionalBridge",
++        "pair_setup_commitBridge",
++        "pair_setup_saveDeadline",
 +        "pair_setup_timeout",
          "pair_verify_failed",
          "pairing_listener_accept_failed",
          "pairing_listener_address_failed",
-@@ -229,6 +236,10 @@
+@@ -229,6 +240,10 @@
          "native_boundary",
          "pair_record_persistence",
          "pair_setup",
@@ -1952,3 +2068,66 @@
          "pair_verify",
          "pair_verify_m2_authentication",
          "pair_verify_m2_decryption",
+@@ -472,7 +487,7 @@
+             peerIdentifier,
+             maximumUTF8Length: 256
+         )
+-        try NativeSessionValidation.requireText(
++        try NativeSessionValidation.requireDisplayName(
+             displayName,
+             maximumUTF8Length: 256
+         )
+@@ -621,6 +636,21 @@
+ }
+ 
+ enum NativeSessionValidation {
++    static func requireDisplayName(
++        _ value: String,
++        maximumUTF8Length: Int
++    ) throws {
++        // Match Rust require_owned_text for display labels only.
++        let scalars = value.unicodeScalars
++        guard scalars.first?.properties.isWhitespace == false,
++              scalars.last?.properties.isWhitespace == false,
++              value.utf8.count <= maximumUTF8Length,
++              !scalars.contains(where: { $0.properties.generalCategory == .control })
++        else {
++            throw NativeSessionContractError.invalidText
++        }
++    }
++
+     static func requireText(
+         _ value: String,
+         maximumUTF8Length: Int
+--- a/Packages/DeviceHubKit/Sources/DeviceHubPersistence/PairingIdentifiers.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubPersistence/PairingIdentifiers.swift
+@@ -68,11 +68,29 @@
+     ValidatedPairingIdentifier<PeerPairingIdentifierSpecification>
+ 
+ enum PairingTextValidation {
++    private static func requireDisplayName(
++        _ value: String,
++        maximumUTF8Length: Int
++    ) throws {
++        // Match Rust require_owned_text for display labels only.
++        let scalars = value.unicodeScalars
++        guard scalars.first?.properties.isWhitespace == false,
++              scalars.last?.properties.isWhitespace == false,
++              value.utf8.count <= maximumUTF8Length,
++              !scalars.contains(where: { $0.properties.generalCategory == .control })
++        else {
++            throw PairingPersistenceError.invalidText(.displayName)
++        }
++    }
++
+     static func require(
+         _ value: String,
+         field: PairingPersistenceError.TextField,
+         maximumUTF8Length: Int
+     ) throws {
++        if field == .displayName {
++            return try requireDisplayName(value, maximumUTF8Length: maximumUTF8Length)
++        }
+         let hasControlCharacters = value.unicodeScalars.contains {
+             CharacterSet.controlCharacters.contains($0)
+         }

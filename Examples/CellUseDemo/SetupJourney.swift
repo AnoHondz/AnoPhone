@@ -64,14 +64,43 @@ final class SetupJourney {
     }
 
     enum Recovery: String {
+        case discoveryHelpExpanded, pairingModeMissing
         case newCodeRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
         case retry, openSettings, checkWithoutDownload, preparePhone
     }
 
+    // One foreground round trip for the challenge that was visible on departure.
+    // Backgrounding is observable. Which app opened is not.
+    struct Handoff {
+        enum Event: String { case leftWithCode, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
+        private var away = false
+        private(set) var offerHelp = false
+
+        mutating func leave(waitingForPeer: Bool) -> Event? {
+            guard waitingForPeer, !away else { return nil }
+            away = true
+            return .leftWithCode
+        }
+
+        mutating func resume(waitingForPeer: Bool, reachedPeer: Bool, expired: Bool) -> Event? {
+            guard away else { return nil }
+            away = false
+            offerHelp = waitingForPeer && !reachedPeer && !expired
+            if reachedPeer { return .returnedAfterPeer }
+            if expired { return .returnedExpired }
+            return offerHelp ? .returnedBeforePeer : .returnedEnded
+        }
+    }
+
+    enum Execution: String { case granted, fallback, expired }
     enum Signal {
+        case execution(Execution)
+        case handoff(Handoff.Event)
         case step(Step), blocked(Reason), recovery(Recovery), exited, background, resumed
         var name: String {
             switch self {
+            case .execution: "Pairing Background Work"
+            case .handoff: "Pairing Handoff"
             case .step(let step): step.rawValue
             case .blocked: "Setup Blocked"
             case .recovery: "Setup Recovery"
@@ -82,6 +111,8 @@ final class SetupJourney {
         }
         var reason: String? {
             switch self {
+            case .execution(let event): event.rawValue
+            case .handoff(let event): event.rawValue
             case .blocked(let reason): reason.rawValue
             case .recovery(let action): action.rawValue
             default: nil

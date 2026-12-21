@@ -44,7 +44,8 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         }
         precondition(request.url?.absoluteString == "https://chatgpt.com/backend-api/tbo/primary")
         precondition(request.httpMethod == "GET" && request.httpBody == nil)
-        precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer fixture")
+        let refreshed = ["retry","expired"].contains(request.value(forHTTPHeaderField:"ChatGPT-Account-Id") ?? "")
+        precondition(request.value(forHTTPHeaderField:"Authorization") == (refreshed ? "Bearer renewed" : "Bearer fixture"))
         precondition(request.value(forHTTPHeaderField:"X-OpenAI-Product-Sku") == "aeon")
         let key = request.value(forHTTPHeaderField:"ChatGPT-Account-Id")!
         if key == "timeout" {
@@ -52,7 +53,7 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             return
         }
         let body: String = switch key {
-        case "yes": #"{"selection":{"available":true}}"#
+        case "yes", "plain": #"{"selection":{"available":true}}"#
         case "no": #"{"selection":{"available":false}}"#
         case "missing": #"{"selection":{}}"#
         case "wrongType": #"{"selection":{"available":1}}"#
@@ -125,6 +126,23 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                 precondition(key != "success" && (error is SkydiveAccessDenied) == locks)
             }
             precondition(account.skydiveAccessDenied == locks)
+            let recheck = !shape.isEmpty && !locks
+            precondition(account.requiresAccessRecheck == recheck)
+            if recheck {
+                account.continueWithoutCheck()
+                precondition(account.needsAccessDecision && account.availability == .unknown)
+                let retryTrace = SessionConnection()
+                do {
+                    _ = try await account.answer("offer",width:1,height:1,pairedLaunchAvailable:false,trace:retryTrace)
+                    fatalError("Unexpected retry")
+                } catch {
+                    precondition(retryTrace.stage == .authentication && retryTrace.httpStatus == nil)
+                }
+                _ = await account.checkAccess()
+                precondition(!account.requiresAccessRecheck && !account.skydiveAccessDenied)
+                account.continueWithoutCheck()
+                precondition(account.needsAccessDecision == (key != "html" && key != "plain"), key)
+            }
             precondition((vault.saved?.skydiveAccessDenied == true) == (write == "saved"))
             if shape.isEmpty {
                 precondition(attempt.forbiddenProperties.isEmpty)
@@ -190,7 +208,7 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         let failures: [(Int, String, String)] = [
             (403, errorResponse, "SkyPhone denied access for this ChatGPT account."),
             (403, #"{"detail":"Forbidden"}"#, "SkyPhone denied access for this ChatGPT account."),
-            (403, "<html>Forbidden</html>", "SkyPhone couldn’t start the session (HTTP 403)."),
+            (403, "<html>Forbidden</html>", "ChatGPT couldn’t verify this connection (HTTP 403)."),
             (401, errorResponse, "SkyPhone couldn’t verify your ChatGPT sign-in."),
             (429, errorResponse, "SkyPhone is limiting session starts."),
             (503, errorResponse, "SkyPhone couldn’t start the session (HTTP 503)."),

@@ -60,6 +60,7 @@ struct GlideHome: View {
 
     private func checkAccess(_ source: SkyPhoneAnalytics.AccessSource) async {
         if let result = await account.checkAccess() {
+            if source == .retry { live.clearSessionMessage() }
             SkyPhoneAnalytics.accessChecked(result,source:source)
         }
     }
@@ -101,7 +102,7 @@ struct GlideHome: View {
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
         if !account.signedIn { return "Talk to your iPhone" }
-        if account.skydiveAccessDenied { return "SkyPhone access required" }
+        if account.skydiveAccessDenied { return "Skydive access required" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
         if account.availability == .unavailable { return "Skydive unavailable" }
         if account.needsAccessDecision { return "Couldn’t verify access" }
@@ -118,11 +119,14 @@ struct GlideHome: View {
         }
         if !account.signedIn { return "Use your voice to navigate apps." }
         if account.skydiveAccessDenied {
-            return "This ChatGPT account doesn’t have SkyPhone access. Connect an account with access to start a session."
+            return "This account doesn’t have access to Skydive on ChatGPT. Connect an account with access to start a session."
         }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
         if account.availability == .unavailable {
             return "Skydive isn’t available for this ChatGPT account right now. Switch accounts or check again later."
+        }
+        if account.requiresAccessRecheck {
+            return "ChatGPT refused the session (HTTP 403). Try a network where ChatGPT works, then check access again."
         }
         if account.needsAccessDecision {
             return "Check your connection and try again. If you continue, SkyPhone will verify access when you start a session."
@@ -214,9 +218,10 @@ struct GlideHome: View {
                     switch model.lastFailure {
                     case .needsPairing, .corruptPairingRecord, .peerAuthenticationFailed:
                         problem = "SkyPhone couldn’t verify your pairing. Open Settings, then Phone control to pair again."
-                    case .developerImageUnavailable:
+                    case .developerImageUnavailable, .developerImageIncompatible:
                         problem = "Open Settings → Phone control → Reconnect → Prepare iPhone to install the developer image."
                     case .developerModeDisabled: problem = "Turn on Developer Mode in Settings under Privacy & Security."
+                    case .secureConnectionFailed: problem = "SkyPhone couldn’t open a secure connection. Keep your iPhone unlocked with Wi-Fi on and tap Start to retry."
                     case .deviceLocked: problem = "Unlock this iPhone and try again."
                     default: problem = "SkyPhone couldn’t reach this iPhone. Check Wi-Fi and tap Start to retry."
                     }
@@ -367,6 +372,15 @@ struct GlideHome: View {
                         subtitleText
                     }
                 }.padding(.top,12)
+                if account.signedIn && account.skydiveAccessDenied && !account.busy &&
+                    !live.active && reconnect == nil {
+                    Link(
+                        "See who can use Skydive",
+                        destination: URL(string:"https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows")!
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight:44)
+                }
                 if let update = live.unreadUpdate {
                     Button(action:openLiveReply) {
                         Label(update.kind == .help ? "Review help request" : "Read latest reply",
@@ -398,7 +412,7 @@ struct GlideHome: View {
                                 .font(.subheadline.weight(.semibold)).frame(minHeight:44)
                         }.disabled(model.checkingVPN).padding(.top,8)
                     }
-                    else if !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
+                    else if !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
                     }
                 }
@@ -435,7 +449,7 @@ struct GlideHome: View {
                         if account.availability == .unavailable {
                             Button("Check again") { Task { await checkAccess(.retry) } }
                                 .frame(minHeight:44)
-                        } else {
+                        } else if !account.requiresAccessRecheck {
                             Button("Continue without checking") {
                                 account.continueWithoutCheck()
                                 if !canStart { setup = true }
@@ -581,7 +595,7 @@ struct GlideHome: View {
             }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text("Sign out of this account, then connect one with SkyPhone access.")
+            Text("Sign out, then connect an account with access to Skydive on ChatGPT.")
         }
         .sheet(isPresented:$explainNotifications) {
             NavigationStack {

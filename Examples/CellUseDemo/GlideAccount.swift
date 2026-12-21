@@ -112,6 +112,7 @@ struct SessionVault: SessionStorage {
     private(set) var checkingAccess = false
     private(set) var availability: SkydiveAvailability?
     private var continuedWithoutCheck = false
+    private(set) var requiresAccessRecheck = false
 
     var needsAccessDecision: Bool {
         checkingAccess || availability == .unavailable || (availability == .unknown && !continuedWithoutCheck)
@@ -122,7 +123,7 @@ struct SessionVault: SessionStorage {
     }
 
     func continueWithoutCheck() {
-        guard !checkingAccess, availability == .unknown else { return }
+        guard !checkingAccess, !requiresAccessRecheck, availability == .unknown else { return }
         continuedWithoutCheck = true
     }
 
@@ -132,6 +133,7 @@ struct SessionVault: SessionStorage {
         defer { checkingAccess = false }
         let result = await SkydiveAvailability.check(current,http:http)
         guard !Task.isCancelled, current.access == session?.access, !skydiveAccessDenied else { return nil }
+        requiresAccessRecheck = false
         availability = result
         continuedWithoutCheck = false
         return result
@@ -227,6 +229,7 @@ struct SessionVault: SessionStorage {
         try vault.write(saved)
         session = saved
         if previous == nil {
+            requiresAccessRecheck = false
             availability = nil
             continuedWithoutCheck = false
         }
@@ -234,6 +237,7 @@ struct SessionVault: SessionStorage {
     func logout() throws {
         try vault.clear()
         session = nil
+        requiresAccessRecheck = false
         availability = nil
         continuedWithoutCheck = false
     }
@@ -268,6 +272,7 @@ struct SessionVault: SessionStorage {
                 trace: SessionConnection) async throws -> String {
         trace.stage = .authentication
         guard !skydiveAccessDenied else { throw SkydiveAccessDenied() }
+        guard !requiresAccessRecheck else { throw GlideError("Check ChatGPT access before starting another session.") }
         if let current = session, let expiry = current.expires, expiry.timeIntervalSinceNow < 90 {
             try await renew(current,trace:trace)
             trace.refreshed = true
@@ -384,6 +389,15 @@ struct SessionVault: SessionStorage {
                 }
             }
             throw denial
+        } catch {
+            // A challenge can invalidate even a previously successful preflight.
+            // Discard a previous bypass only for the session that made the request.
+            if status == 403, session?.access == requestSession.access {
+                requiresAccessRecheck = true
+                availability = .unknown
+                continuedWithoutCheck = false
+            }
+            throw error
         }
     }
 
@@ -397,6 +411,8 @@ struct SessionVault: SessionStorage {
         case 403 where json?["error"] is [String:Any] || json?["detail"] is String:
             // A proxy or access challenge can also return 403 with an HTML page.
             throw SkydiveAccessDenied()
+        case 403:
+            throw GlideError("ChatGPT couldn’t verify this connection (HTTP 403). Try a network where ChatGPT works, then check access again.")
         case 429:
             throw GlideError("SkyPhone is limiting session starts. Try again later.")
         default:

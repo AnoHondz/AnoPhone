@@ -10,7 +10,7 @@
     },
     "probePatch": {
       "path": "Patches/devicehub-media-diagnostics.patch",
-      "sha256": "a7803901a84a9227799017e06b262fb692f178f2e3d002eb1eeba2c74c4ca012",
+      "sha256": "be49c4ac91e59bad07f669a70d9b65c7e1d643454d20ad86fa148c38675e897d",
       "files": {
         "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": {
           "before": "af3f4f88be05ee72d52458fc3462a8b25dfd83205248576695743bc23dcf3ccc",
@@ -34,7 +34,7 @@
         },
         "Rust/DeviceHubFFI/src/model.rs": {
           "before": "abe4f4652f5cea9c59d5f6fba22896bf7f70a180ede0fbfcde4476a2a1f0e9b7",
-          "after": "24db62e53b09aba9b66ad986264d7ef2d8f3c5b69c62dc9e2c93e0bb191e275d"
+          "after": "693f9c835a054d9e7c0356b5326c68239a6ff3ee99e5f7a70356f53a5b3c6e25"
         },
         "Rust/DeviceHubFFI/src/session.rs": {
           "before": "47cd88ca001cff8a38e2a5903a05d75cab0b1c42e8eb694ccde042f2b0715034",
@@ -74,7 +74,7 @@
         },
         "Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift": {
           "before": "b6ecf84d463bb374377871b3c5f05e81d1133fc78d3766a6faca1e20ff08f95e",
-          "after": "8aa23683ae23835747cf2ce115039523288b26c4025d28b49373772e8acf517a"
+          "after": "182fb0907dacb1bf66a69425c1602b4ec923b61fc5405d2e850b121836a8226a"
         },
         "Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift": {
           "before": "384b385fde80a23832b9ba1c6c2edfb904cd1ad239832be63aae0ee157b0fe93",
@@ -82,7 +82,11 @@
         },
         "Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift": {
           "before": "bfd8283aedfbbf6aa770c6994c0b9819ea2e04ba57e28c6b662a4236c762fee8",
-          "after": "6ac897628455894ecb7bf7ebe0b83a60232372db66808789bf9c105469d9c447"
+          "after": "15a776e4b377a5c7281acbd466880bed0a36c467e6718f3892f05dfc04890f55"
+        },
+        "Packages/DeviceHubKit/Sources/DeviceHubPersistence/PairingIdentifiers.swift": {
+          "before": "228ac01595fd1ad054b9d533d418b6f6a2d3c68ce7c462e7bc80c94fd9535e11",
+          "after": "31f5af02e0891039fead30704d6b6c5404d9b69b1c4a00625e3dda39618b68d9"
         }
       }
     }

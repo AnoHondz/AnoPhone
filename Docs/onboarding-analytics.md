@@ -3,7 +3,7 @@
 The Product Overview board uses seven-day unique-installation funnels. Recent cohorts have incomplete windows. Earlier builds only have App Opened, Phone Setup Completed and the session events. Compare first-open builds with similar observation time.
 
 - **01 · Sign-in** follows Onboarding Started → Sign In Started → Sign In Completed → Phone Setup Started → Phone Setup Completed. Onboarding Started is recorded once on first observed launch without a previous connection. Restored credentials can bypass sign-in. The sign-in method is browser or code.
-- **02 · Discovery** follows Phone Setup Started → Developer Mode Discovery Started → Developer Mode Continue Tapped → VPN Connection Started → VPN Connected → Pairing Screen Viewed. Discovery Visible means a local Bonjour observation. Continue is a user action and does not prove the OS setting changed. Saved devices can skip pairing.
+- **02 · Discovery** follows Phone Setup Started → VPN Connection Started → VPN Connected → Developer Mode Discovery Started → Developer Mode Continue Tapped → Pairing Screen Viewed. Discovery Visible means a local Bonjour observation. Continue is a user action and does not prove the OS setting changed. Saved devices can skip pairing.
 - **03 · Pairing** follows Pairing Screen Viewed → Pairing Started → Pairing Code Issued → Pairing Peer Connected → Pairing Saved → Phone Connection Started → Phone Setup Completed. Peer connection is inferred from a repeated challenge. Ready means the phone can stream. A saved record alone is insufficient.
 - **04–06 · Diagnostics** count distinct installations by Setup Blocked.setup_reason, Setup Exited.setup_step and Setup Recovery.setup_reason. Failures may recover and one installation may appear in multiple categories. Mac help means instructions opened. Closing the sheet before Ready is an exit. A Settings visit is background/resume. An app killed by iOS may have no exit event.
 - **Activation** continues through Sharing Prompt Viewed, Sharing Accepted, Session Start Requested, Live Session Started, Microphone Permission Requested, Microphone Allowed, Live Session Connected and First Phone Action Accepted. Permission requests include checks of prior grants. Sign-in, sharing, restore and microphone issues also feed Setup Blocked. Gate tracking ends at the first accepted action.
@@ -26,7 +26,7 @@ Build 99 splits Phone Check into discovery, connection, first frame, fresh frame
 
 ## Build 100
 
-Tapping Developer Mode missing? immediately starts another discovery attempt (`discoveryRetry`). If there was an active challenge, the old host ends with `developerModeRetry` instead of `cancelled`. Count this as recovery in progress. The user requests a replacement with Get a new code (`newCodeRequested`). A background expiration or timeout also waits for that tap. Count a later save as recovery. The explicit Restart pairing button still ends the current attempt.
+Each new expansion of “Developer Mode not showing?” triggers discovery and records Setup Recovery with `setup_reason=discoveryHelpExpanded`. Collapsing is silent. Only the explicit retry button uses `discoveryRetry`. “Developer Mode missing?” during pairing uses `pairingModeMissing`. Older builds grouped these recovery paths under `discoveryRetry`. If there was an active challenge, the old host ends with `developerModeRetry` instead of `cancelled`. Count this as recovery in progress. The user requests a replacement with Get a new code (`newCodeRequested`). A background expiration or timeout also waits for that tap. Count a later save as recovery. The explicit Restart pairing button still ends the current attempt.
 
 For Live Session Ended with `end_reason=connectionFailed`, group by `failure_stage` first. Inspect `http_status` for the last authentication or realtime response, `url_error_code` for URL loading failures, `audio_error_code` for audio session OSStatus, and `ice_state` and `channel_state` for WebRTC enum values captured before closing the peer. Fields without measurements are omitted. An HTTP success followed by a channelOpen failure means the command channel failed to open. No response body, SDP, URL, pairing code or error description is sent.
 
@@ -39,3 +39,22 @@ Developer Image Download Attempt Failed records file, mirror, attempt, duration_
 Ordinary checks have a 10-second total budget. Discovery gets up to five seconds, with one fresh Bonjour client after two seconds or an early browser exit. Connection uses the remaining time. Explicit image preparation retains 25 seconds for discovery and 270 seconds for preparation.
 
 Phone Discovery Result records restart, rediscovered (connection requested after restart), or a terminal diagnosis in outcome. It includes a restarted flag and no device identity. Count Phone Setup Completed and First Phone Action Accepted separately. A discovery timeout alone does not establish that a saved pairing was removed.
+
+## Pairing handoff in build 105
+
+For first-run setup, filter **Pairing Handoff** by `setup_reason`. Each background trip that begins with a visible unexpired code before contact emits `leftWithCode`. The first active callback for that trip records one observed outcome.
+
+- `returnedBeforePeer` means SkyPhone was still waiting. It keeps the code and suggests reopening Developer Mode.
+- `returnedAfterPeer` means the attempt advanced to peer contact or beyond. Check subsequent save and Ready events separately.
+- `returnedExpired` means the attempt timed out or lost background time before observed contact.
+- `returnedEnded` means the challenge was otherwise no longer active.
+
+Count distinct installations, then inspect repeat trips by pairing attempt. Backgrounding alone cannot identify the destination app. A missing return can also mean setup finished in the background, the sheet closed, or the app was suspended. A peer can connect after the active callback. Count eventual recovery using Peer Connected, Saved and Ready.
+
+## Pairing background work
+
+For first-run pairing, group **Pairing Background Work** by `setup_reason` and pairing attempt. `granted` means iOS delivered the continued task. `fallback` means registration or submission failed or the app was already inactive. The normal short background task also covers pending requests. Absence of a grant alone does not prove denial. `expired` includes system expiration and cancellation from the system progress UI. No code, peer name or identifier is included.
+
+Compare code to peer and code to saved by distinct installation, with equivalent follow-up. Split by time away and check for success on a later attempt. The 150-second waiting deadline only applies after a grant. The system may end execution earlier. Discovery-only checks never request continued processing.
+
+For a device check, open Developer Mode, return to SkyPhone, start pairing and go back to Settings. Wait 30, 60, 90 or 120 seconds before selecting the host on separate runs. Record elapsed time from background to peer and verify the original code leads to a saved pairing. Check the grant, expiration and fallback signals independently. Use the phone directly for any unlock prompts. Never record codes or passcodes.

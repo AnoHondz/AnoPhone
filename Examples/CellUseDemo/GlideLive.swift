@@ -465,7 +465,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         leftApp = value
         activity.setBackgrounded(value)
         guard connected else {
-            if value { stop("Stay in SkyPhone while the session connects.", .setupInterrupted) }
+            if value { stop("Connection interrupted. Tap Start session again and keep SkyPhone open.", .setupInterrupted) }
             return
         }
         transition = UUID()
@@ -546,7 +546,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             message = "SkyPhone couldn’t read your screen."; return
         }
         prepareNotifications()
-        active = true; message = "Connecting…"; device = session
+        active = true; message = "Keep SkyPhone open until you’re connected."; device = session
         frameModel = model
         origin = ProcessInfo.processInfo.systemUptime
         recordedFirstPhoneAction = false

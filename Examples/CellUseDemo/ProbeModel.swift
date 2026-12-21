@@ -92,6 +92,7 @@ final class ProbeModel {
     private(set) var devices: [DeviceSummary] = []
     private(set) var message = "Preparing the native runtime…"
     private(set) var pairingAttempt: PairingAttempt?
+    private(set) var needsPairingSaveRecovery = false
     private(set) var pairingSummary: String?
     private(set) var pairingCode: String?
     private(set) var challenge = ProbeModel.newChallenge()
@@ -516,13 +517,19 @@ final class ProbeModel {
     }
 
     func pairingAdvanced(_ phase: PairingAttempt.Phase) {
-        if pairingAttempt?.advance(to: phase) == true { recordPairing() }
+        if pairingAttempt?.advance(to: phase) == true {
+            pairingWork.update(phase)
+            recordPairing()
+        }
     }
+
+    private let pairingWork = PairingBackgroundWork()
 
     func startPairing(discoveryOnly: Bool = false, journey: SetupJourney? = nil) {
         guard canStart, let client else { return }
         startDiscovery()
         newRun()
+        needsPairingSaveRecovery = false
         pairingAttempt = discoveryOnly ? nil : PairingAttempt()
         recordPairing()
         pairedNow = false
@@ -532,22 +539,39 @@ final class ProbeModel {
         evidence.stage(.pairing, generation: evidence.generation)
         message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select SkyPhone."
         let generation = evidence.generation
+        if !discoveryOnly {
+            pairingWork.start(journey: journey, granted: { [weak self] in
+                guard let self, self.evidence.generation == generation else { return }
+                self.pairingAttempt?.continuedProcessingGranted = true
+                // The ordinary lease can expire independently of continued processing.
+                self.endBackgroundLease()
+            }, expired: { [weak self] in
+                guard let self, self.evidence.generation == generation, self.pairing, !self.pairedNow else { return }
+                self.pairingFailed(.backgroundExpired)
+                self.pairingTask?.cancel()
+            })
+        }
         pairingTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 if self.evidence.generation == generation {
+                    self.pairingWork.finish(success: self.pairedNow)
                     if !self.pairedNow {
                         self.pairingFailed(Task.isCancelled ? .cancelled : .transport)
                     }
                     self.pairing = false
                     self.pairingCode = nil
                     self.endBackgroundLease()
-                    self.clearPairingNotification()
+                    if !discoveryOnly { self.clearPairingNotification() }
                 }
             }
             do {
-                let settings = await UNUserNotificationCenter.current().notificationSettings()
-                notificationsAvailable = settings.authorizationStatus == .authorized
+                // Discovery never presents a code. Keep notification service latency
+                // out of both the initial reveal and the handoff to real pairing.
+                if !discoveryOnly {
+                    let settings = await UNUserNotificationCenter.current().notificationSettings()
+                    notificationsAvailable = settings.authorizationStatus == .authorized
+                }
                 guard !Task.isCancelled else { return }
                 for try await event in client.pair(PairingRequest()) {
                     guard !Task.isCancelled, evidence.generation == generation else { return }
@@ -588,7 +612,10 @@ final class ProbeModel {
                 if !Task.isCancelled, evidence.generation == generation {
                     if let detail = error as? PairSetupFailure {
                         fail(DeviceHubError.pairingRejected)
-                        if pairingAttempt?.fail(.rejected) == true { recordPairing(detail: detail) }
+                        if pairingAttempt?.fail(.rejected) == true {
+                            needsPairingSaveRecovery = detail.needsSaveRecovery
+                            recordPairing(detail: detail)
+                        }
                         return
                     }
                     fail(error)
@@ -901,6 +928,7 @@ final class ProbeModel {
         await availability.stop()
         let generation = evidence.generation
         if pairing && !pairedNow { pairingFailed(.cancelled) }
+        pairingWork.finish(success: pairedNow)
         pairingTask?.cancel()
         connectTask?.cancel()
         probeTask?.cancel()
@@ -1093,7 +1121,7 @@ final class ProbeModel {
 
     private var leaseID: UUID?
     private func beginBackgroundLease() {
-        guard backgroundLease == .invalid else { return }
+        guard !pairingWork.running, backgroundLease == .invalid else { return }
         let generation = evidence.generation
         let id = UUID()
         leaseID = id
