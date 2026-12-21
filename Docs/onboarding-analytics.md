@@ -53,7 +53,9 @@ Count distinct installations, then inspect repeat trips by pairing attempt. Back
 
 ## Pairing background work
 
-For first-run pairing, group **Pairing Background Work** by `setup_reason` and pairing attempt. `granted` means iOS delivered the continued task. `fallback` means registration or submission failed or the app was already inactive. The normal short background task also covers pending requests. Absence of a grant alone does not prove denial. `expired` includes system expiration and cancellation from the system progress UI. No code, peer name or identifier is included.
+For first-run pairing, group **Pairing Background Work** by `setup_reason` and pairing attempt. `granted` means iOS delivered the continued task. `fallback` means registration or submission failed or the app was already in the background (inactive also counted in 106). The normal short background task also covers pending requests. Absence of a grant alone does not prove denial. `expired` includes system expiration and cancellation from the system progress UI. No code, peer name or identifier is included.
+
+In 107 the user still starts pairing in the foreground. SkyPhone requests continued processing on the first transition to inactive during that attempt, which can also be a system interruption. In 106 it requested the task at pairing start. Compare code to background and background to expiry separately. The grant can now come after the code. Count attempts that never leave the app separately. A refused short lease at background entry is reported as `backgroundDenied`, distinct from expiration after a grant.
 
 Compare code to peer and code to saved by distinct installation, with equivalent follow-up. Split by time away and check for success on a later attempt. The 150-second waiting deadline only applies after a grant. The system may end execution earlier. Discovery-only checks never request continued processing.
 
