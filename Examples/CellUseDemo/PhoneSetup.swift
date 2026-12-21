@@ -659,7 +659,7 @@ struct PhoneSetup: View {
         stage = .finding
         do {
             try Task.checkCancellation()
-            try await model.waitForPhone(selected, preparingImage:prepareImage, check: { check in
+            try await model.waitForPhone(selected, preparingImage:prepareImage, savedPairing:source == .saved, check: { check in
                 phoneCheck = check
                 journey.record(.step(check.diagnosticStep))
             }) { step in
@@ -768,6 +768,8 @@ struct PhoneSetup: View {
             stage = .welcome
         case .deviceLocked: fail("Unlock this iPhone and try again.")
         case .deviceBusy: fail("End any other phone control session, then try again.")
+        case .secureConnectionFailed where phoneCheck == .firstFrame && connectionSource == .saved:
+            fail("SkyPhone found your paired iPhone but couldn’t open a secure screen connection. Keep it unlocked with Wi-Fi on and tap Try again.")
         case .developerImageUnavailable,.developerImageIncompatible:
             fail("Reconnect your iPhone to Xcode on your Mac once to prepare it for control, then try again.")
         case .needsPairing,.pairingTimedOut,.pairingRejected,.incorrectPairingCode,.corruptPairingRecord,.peerAuthenticationFailed:

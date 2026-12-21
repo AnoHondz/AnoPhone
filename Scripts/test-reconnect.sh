@@ -130,15 +130,16 @@ struct Frame {
     func connectLocalVPN() async throws { try await localConnection.connect(displayName:"SkyPhone") }
     var devices = [DeviceSummary(id:.init(rawValue:"one"))]
     var opened:String?
-    enum Failure { case peerAuthenticationFailed, pairingRejected }
+    enum Failure { case peerAuthenticationFailed, pairingRejected, secureConnectionFailed }
     var lastFailure: Failure?
     var fail = false, stall = false
     var openedAt: _Concurrency.ContinuousClock.Instant?
     var frameOrientation = Frame.Metadata.Orientation.portrait
-    var stops = 0, restarts = 0
+    var stops = 0, restarts = 0, discoverySnapshots = 0, connects = 0
+    var publishSnapshot = true
     var verificationResult: (Int, String)?
     func verification(for id: String) async -> (Int, String)? { verificationResult }
-    func restartPhoneDiscovery() async throws { restarts += 1; startDiscovery() }
+    func restartPhoneDiscovery() async throws { restarts += 1; startDiscovery(); if publishSnapshot { discoverySnapshots += 1 } }
     var denied = false
     struct Probe { let denied: Bool; func stop() {} }
     func phoneNetworkProbe() -> Probe { Probe(denied: denied) }
@@ -147,6 +148,8 @@ struct Frame {
     func prepare() async { initialized = true }
     func startDiscovery() { discoveryActive = true }
     func connect(to device:DeviceSummary) {
+        connects += 1
+        lastFailure = nil
         opened = device.id.rawValue
         openedAt = ContinuousClock.now
         if stall { connecting = true; return }
@@ -386,6 +389,43 @@ struct Frame {
         try await landscape.restorePhone()
         precondition(landscape.readyToStream && landscape.latestFrame?.metadata.orientation == .landscape)
         precondition(owner == 0 && clearedRequests == 5)
+        // Fail a saved session at the first-frame gate. Reopen only after
+        // teardown and a new availability snapshot, with the original budget.
+        for mode in ["recover", "repeat", "stale", "rejected", "nativeReject", "new", "expired"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.publishSnapshot = mode != "stale"
+            phone.stall = true
+            let start = ContinuousClock.now
+            var checks: [PhoneCheck] = []
+            SkyPhoneAnalytics.outcomes = []
+            ContinuousClock.tick = {
+                if phone.closing { phone.closing = false; return }
+                if phone.connecting {
+                    phone.connecting = false
+                    phone.hasSession = true
+                    if mode == "recover" && phone.connects == 2 { phone.latestFrame = Frame() }
+                } else if phone.hasSession && (phone.connects == 1 || mode != "expired") {
+                    phone.hasSession = false
+                    phone.closing = true
+                    if mode == "nativeReject" { phone.verificationResult = (3,"rejected") }
+                    phone.lastFailure = mode == "rejected" ? .peerAuthenticationFailed : .secureConnectionFailed
+                }
+            }
+            do {
+                try await phone.waitForPhone(target, savedPairing: mode != "new", check:{ checks.append($0) })
+                precondition(mode == "recover" && phone.readyToStream)
+                precondition(SkyPhoneAnalytics.outcomes == ["firstFrameSecureRetry","firstFrameRecovered"])
+            } catch DiscoveryIssue.verificationRejected { precondition(["rejected","nativeReject"].contains(mode)) }
+              catch DiscoveryIssue.noResponse { precondition(mode == "stale") }
+              catch GlideReconnectError.unavailable { precondition(["repeat","new","expired"].contains(mode)) }
+            ContinuousClock.tick = nil
+            precondition(phone.restarts == (["new","rejected","nativeReject"].contains(mode) ? 0 : 1))
+            precondition(phone.connects == (["recover","repeat","expired"].contains(mode) ? 2 : 1))
+            precondition(phone.opened == "one" && phone.stops == 0)
+            if mode == "repeat" { precondition(checks.last == .firstFrame) }
+            if ["expired","stale"].contains(mode) { precondition(start.duration(to:ContinuousClock.now) == .seconds(10)) }
+        }
         print("Discovery and preparation deadlines, overlap, cancellation, cleanup, reconnect, repeated screenshot sessions and landscape frame freshness passed")
     }
 }

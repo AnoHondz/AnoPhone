@@ -184,7 +184,7 @@ enum PreparationStep: UInt8 {
         }
     }
 
-    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false,
+    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false, savedPairing: Bool = true,
                       check: (PhoneCheck) -> Void = { _ in },
                       progress: (PreparationStep) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
@@ -215,7 +215,7 @@ enum PreparationStep: UInt8 {
         let probe = phoneNetworkProbe()
         defer { probe.stop() }
         let id = selected.id.rawValue
-        let baseline = await verification(for: id)?.0 ?? 0
+        var baseline = await verification(for: id)?.0 ?? 0
         var restarted = false
         var verifiedAttempt = false
         func blocked(_ issue: DiscoveryIssue) -> DiscoveryIssue {
@@ -223,6 +223,8 @@ enum PreparationStep: UInt8 {
             SkyPhoneAnalytics.discovery(issue.rawValue, restarted: restarted)
             return issue
         }
+        // Never reconnect from the previous browser's cached reachable snapshot.
+        var retrySnapshot: Int?
         var requested = false
         var previous: PreparationStep?
         var buffer = [UInt8]()
@@ -258,15 +260,19 @@ enum PreparationStep: UInt8 {
             try Task.checkCancellation()
             if requested {
                 updateProgress()
-                if !preparingImage || hasSession { report(pendingPhoneCheck) }
+                // A closed session is no longer waiting for connection. Preserve
+                // the last observed gate so the failure can be attributed to it.
+                if hasSession || (!preparingImage && connecting) { report(pendingPhoneCheck) }
             }
             if requested && readyToStream {
+                if retrySnapshot != nil { SkyPhoneAnalytics.discovery("firstFrameRecovered", restarted: true) }
                 outcome = .success
                 UserDefaults.standard.set(selected.id.rawValue,forKey:"glide.lastPhone")
                 UserDefaults.standard.set(true,forKey:"glide.connectedOnce")
                 return
             }
             if !requested, !backgrounded, canStart, discoveryActive,
+               retrySnapshot.map({ discoverySnapshots > $0 }) ?? true,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
                 if preparingImage && !skyphone_arm_ddi(token) { throw GlideReconnectError.busy }
                 report(.connection)
@@ -274,7 +280,7 @@ enum PreparationStep: UInt8 {
                 requested = true
                 probe.stop()
                 deadline = preparingImage ? ContinuousClock.now.advanced(by: .seconds(270)) : ordinaryDeadline
-                if restarted { SkyPhoneAnalytics.discovery("rediscovered", restarted: true) }
+                if restarted && retrySnapshot == nil { SkyPhoneAnalytics.discovery("rediscovered", restarted: true) }
             }
             if !requested, !backgrounded {
                 let result = await verification(for: id)
@@ -294,7 +300,33 @@ enum PreparationStep: UInt8 {
                 if lastFailure == .peerAuthenticationFailed || lastFailure == .pairingRejected {
                     throw blocked(.verificationRejected)
                 }
-                throw GlideReconnectError.unavailable
+                // A transient secure transport failure after opening a saved
+                // session can leave a stale endpoint. Wait for disconnect to
+                // finish, then rebuild discovery once, retaining the same ID,
+                // vault and absolute deadline. Never retry an auth rejection.
+                guard savedPairing, !preparingImage, retrySnapshot == nil,
+                      lastCheck == .firstFrame, lastFailure == .secureConnectionFailed,
+                      !backgrounded, localConnection.status == .connected else {
+                    throw GlideReconnectError.unavailable
+                }
+                if !closing {
+                    if let (sequence, result) = await verification(for: id), sequence > baseline {
+                        if result == "rejected" { throw blocked(.verificationRejected) }
+                        baseline = sequence
+                    }
+                    try Task.checkCancellation()
+                    guard canStart, !backgrounded, discoveryActive, ContinuousClock.now < deadline else {
+                        throw GlideReconnectError.unavailable
+                    }
+                    SkyPhoneAnalytics.discovery("firstFrameSecureRetry", restarted: true)
+                    restarted = true
+                    retrySnapshot = discoverySnapshots
+                    requested = false
+                    verifiedAttempt = false
+                    report(.discovery)
+                    try await restartPhoneDiscovery()
+                    continue
+                }
             }
             if requested && readyToStream { continue }
             try await Task.sleep(for: min(.milliseconds(40), max(.zero, ContinuousClock.now.duration(to: deadline))))

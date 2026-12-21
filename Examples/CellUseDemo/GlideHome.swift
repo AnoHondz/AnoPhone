@@ -221,6 +221,7 @@ struct GlideHome: View {
                     case .developerImageUnavailable:
                         problem = "Open Settings → Phone control → Reconnect → Prepare iPhone to install the developer image."
                     case .developerModeDisabled: problem = "Turn on Developer Mode in Settings under Privacy & Security."
+                    case .secureConnectionFailed: problem = "SkyPhone couldn’t open a secure connection. Keep your iPhone unlocked with Wi-Fi on and tap Start to retry."
                     case .deviceLocked: problem = "Unlock this iPhone and try again."
                     default: problem = "SkyPhone couldn’t reach this iPhone. Check Wi-Fi and tap Start to retry."
                     }
