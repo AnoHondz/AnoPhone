@@ -68,3 +68,20 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
         }
     }
 }
+
+@Test func continuedPairingWaitsForSettingsOnlyWhenGranted() {
+    let start = ContinuousClock.now
+    var attempt = PairingAttempt(now: start)
+    #expect(attempt.advance(to: .codeShown, now: start) == true)
+    #expect(attempt.expired(at: start + .seconds(120)))
+    attempt.continuedProcessingGranted = true
+    for delay in [30, 60, 90, 120, 149] {
+        #expect(!attempt.expired(at: start + .seconds(delay)))
+    }
+    #expect(attempt.expired(at: start + .seconds(150)))
+    #expect(attempt.advance(to: .peerConnected, now: start + .seconds(121)) == true)
+    #expect(!attempt.expired(at: start + .seconds(241)))
+    #expect(attempt.advance(to: .saving, now: start + .seconds(242)) == true)
+    #expect(!attempt.expired(at: start + .seconds(600)))
+    #expect(!PairingAttempt().continuedProcessingGranted)
+}

@@ -91,11 +91,14 @@ final class SetupJourney {
         }
     }
 
+    enum Execution: String { case granted, fallback, expired }
     enum Signal {
+        case execution(Execution)
         case handoff(Handoff.Event)
         case step(Step), blocked(Reason), recovery(Recovery), exited, background, resumed
         var name: String {
             switch self {
+            case .execution: "Pairing Background Work"
             case .handoff: "Pairing Handoff"
             case .step(let step): step.rawValue
             case .blocked: "Setup Blocked"
@@ -107,6 +110,7 @@ final class SetupJourney {
         }
         var reason: String? {
             switch self {
+            case .execution(let event): event.rawValue
             case .handoff(let event): event.rawValue
             case .blocked(let reason): reason.rawValue
             case .recovery(let action): action.rawValue

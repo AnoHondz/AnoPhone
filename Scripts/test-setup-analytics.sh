@@ -114,6 +114,11 @@ recovery.record(.handoff(.returnedBeforePeer))
 precondition(events.suffix(2) == ["Pairing Handoff", "Pairing Handoff"])
 precondition(reasons.suffix(2) == ["leftWithCode", "returnedBeforePeer"])
 precondition(steps.last == "Pairing Code Issued" && attempts.last == 2)
+for outcome in [SetupJourney.Execution.granted, .fallback, .expired] {
+    recovery.record(.execution(outcome))
+    precondition(events.last == "Pairing Background Work" && reasons.last == outcome.rawValue)
+    precondition(steps.last == "Pairing Code Issued" && attempts.last == 2)
+}
 print("Setup analytics checks passed")
 SWIFT
 swiftc -swift-version 6 Examples/CellUseDemo/SetupJourney.swift "$tmp/main.swift" -o "$tmp/test"

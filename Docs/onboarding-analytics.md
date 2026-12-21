@@ -50,3 +50,11 @@ For first-run setup, filter **Pairing Handoff** by `setup_reason`. Each backgrou
 - `returnedEnded` means the challenge was otherwise no longer active.
 
 Count distinct installations, then inspect repeat trips by pairing attempt. Backgrounding alone cannot identify the destination app. A missing return can also mean setup finished in the background, the sheet closed, or the app was suspended. A peer can connect after the active callback. Count eventual recovery using Peer Connected, Saved and Ready.
+
+## Pairing background work
+
+For first-run pairing, group **Pairing Background Work** by `setup_reason` and pairing attempt. `granted` means iOS delivered the continued task. `fallback` means registration or submission failed or the app was already inactive. The normal short background task also covers pending requests. Absence of a grant alone does not prove denial. `expired` includes system expiration and cancellation from the system progress UI. No code, peer name or identifier is included.
+
+Compare code to peer and code to saved by distinct installation, with equivalent follow-up. Split by time away and check for success on a later attempt. The 150-second waiting deadline only applies after a grant. The system may end execution earlier. Discovery-only checks never request continued processing.
+
+For a device check, open Developer Mode, return to SkyPhone, start pairing and go back to Settings. Wait 30, 60, 90 or 120 seconds before selecting the host on separate runs. Record elapsed time from background to peer and verify the original code leads to a saved pairing. Check the grant, expiration and fallback signals independently. Use the phone directly for any unlock prompts. Never record codes or passcodes.
