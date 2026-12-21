@@ -60,6 +60,7 @@ struct GlideHome: View {
 
     private func checkAccess(_ source: SkyPhoneAnalytics.AccessSource) async {
         if let result = await account.checkAccess() {
+            if source == .retry { live.clearSessionMessage() }
             SkyPhoneAnalytics.accessChecked(result,source:source)
         }
     }
@@ -123,6 +124,9 @@ struct GlideHome: View {
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
         if account.availability == .unavailable {
             return "Skydive isn’t available for this ChatGPT account right now. Switch accounts or check again later."
+        }
+        if account.requiresAccessRecheck {
+            return "ChatGPT refused the session (HTTP 403). Try a network where ChatGPT works, then check access again."
         }
         if account.needsAccessDecision {
             return "Check your connection and try again. If you continue, SkyPhone will verify access when you start a session."
@@ -398,7 +402,7 @@ struct GlideHome: View {
                                 .font(.subheadline.weight(.semibold)).frame(minHeight:44)
                         }.disabled(model.checkingVPN).padding(.top,8)
                     }
-                    else if !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
+                    else if !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
                     }
                 }
@@ -435,7 +439,7 @@ struct GlideHome: View {
                         if account.availability == .unavailable {
                             Button("Check again") { Task { await checkAccess(.retry) } }
                                 .frame(minHeight:44)
-                        } else {
+                        } else if !account.requiresAccessRecheck {
                             Button("Continue without checking") {
                                 account.continueWithoutCheck()
                                 if !canStart { setup = true }

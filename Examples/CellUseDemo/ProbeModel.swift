@@ -92,6 +92,7 @@ final class ProbeModel {
     private(set) var devices: [DeviceSummary] = []
     private(set) var message = "Preparing the native runtime…"
     private(set) var pairingAttempt: PairingAttempt?
+    private(set) var needsPairingSaveRecovery = false
     private(set) var pairingSummary: String?
     private(set) var pairingCode: String?
     private(set) var challenge = ProbeModel.newChallenge()
@@ -523,6 +524,7 @@ final class ProbeModel {
         guard canStart, let client else { return }
         startDiscovery()
         newRun()
+        needsPairingSaveRecovery = false
         pairingAttempt = discoveryOnly ? nil : PairingAttempt()
         recordPairing()
         pairedNow = false
@@ -588,7 +590,10 @@ final class ProbeModel {
                 if !Task.isCancelled, evidence.generation == generation {
                     if let detail = error as? PairSetupFailure {
                         fail(DeviceHubError.pairingRejected)
-                        if pairingAttempt?.fail(.rejected) == true { recordPairing(detail: detail) }
+                        if pairingAttempt?.fail(.rejected) == true {
+                            needsPairingSaveRecovery = detail.needsSaveRecovery
+                            recordPairing(detail: detail)
+                        }
                         return
                     }
                     fail(error)

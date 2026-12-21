@@ -10,7 +10,7 @@
     },
     "probePatch": {
       "path": "Patches/devicehub-media-diagnostics.patch",
-      "sha256": "a7803901a84a9227799017e06b262fb692f178f2e3d002eb1eeba2c74c4ca012",
+      "sha256": "07a0ad401301b86374a3161e62e511dbf342a071234213059f750b37d7f33314",
       "files": {
         "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": {
           "before": "af3f4f88be05ee72d52458fc3462a8b25dfd83205248576695743bc23dcf3ccc",
@@ -74,7 +74,7 @@
         },
         "Packages/DeviceHubKit/Sources/DeviceHubTransport/PairingOperation.swift": {
           "before": "b6ecf84d463bb374377871b3c5f05e81d1133fc78d3766a6faca1e20ff08f95e",
-          "after": "8aa23683ae23835747cf2ce115039523288b26c4025d28b49373772e8acf517a"
+          "after": "a9964fcd76884c16a3196da5ebce0ea77eb9cad6aa1b10c96432d4f338902cc3"
         },
         "Sources/DeviceHubLive/DeviceHubNativeEventDecoder.swift": {
           "before": "384b385fde80a23832b9ba1c6c2edfb904cd1ad239832be63aae0ee157b0fe93",

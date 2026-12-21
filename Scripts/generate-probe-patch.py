@@ -863,9 +863,72 @@ change(transport + 'NativeSessionBoundary.swift', [
         "pair_setup_saving",'''),
 ])
 change(transport + 'PairingOperation.swift', [
+    ('''    private func persist(
+        requestID: NativePersistenceRequestID,
+        operation: () async throws -> TargetPairingRecord
+    ) async throws -> TargetPairingRecord {
+        guard let nativeSession else {
+            throw DeviceHubError.secureConnectionFailed
+        }
+        do {
+            let record = try await operation()
+            try await nativeSession.completePersistence(
+                requestID,
+                outcome: .succeeded
+            )
+            return record
+        } catch let failure as NativeSessionFailure {
+            throw mapNativeFailure(failure)
+        } catch {
+            do {
+                try await nativeSession.completePersistence(
+                    requestID,
+                    outcome: .failed
+                )
+            } catch {
+                throw DeviceHubError.secureConnectionFailed
+            }
+            throw DeviceHubError.corruptPairingRecord
+        }
+    }''',
+     '''    private func persist(
+        requestID: NativePersistenceRequestID,
+        committing: Bool,
+        operation: () async throws -> TargetPairingRecord
+    ) async throws -> TargetPairingRecord {
+        guard let nativeSession else {
+            throw DeviceHubError.secureConnectionFailed
+        }
+        let record: TargetPairingRecord
+        do {
+            record = try await operation()
+        } catch {
+            // Preserve the write failure even if the native side has gone away.
+            try? await nativeSession.completePersistence(requestID, outcome: .failed)
+            throw PairSetupFailure.persistence(committing: committing, ack: false)
+        }
+        do {
+            try await nativeSession.completePersistence(requestID, outcome: .succeeded)
+        } catch {
+            // The record exists. Never send a conflicting second acknowledgement.
+            throw PairSetupFailure.persistence(committing: committing, ack: true)
+        }
+        return record
+    }'''),
+    ('''                operation: {
+                    try await persistence.saveVerifiedM5''',
+     '''                committing: false,
+                operation: {
+                    try await persistence.saveVerifiedM5'''),
+    ('''                operation: {
+                    try await persistence.commitM6''',
+     '''                committing: true,
+                operation: {
+                    try await persistence.commitM6'''),
     ('/// Owns one explicitly initiated', '''public struct PairSetupFailure: Error {
     public enum Reason: String, Sendable {
         case auth, closed, peer, response, socket, storage, timeout, failed, incomplete
+        case provisionalWrite, commitWrite, provisionalAck, commitAck
     }
     public enum Stage: String, Sendable {
         case handshake = "pair_setup"
@@ -878,6 +941,19 @@ change(transport + 'PairingOperation.swift', [
     public let reason: Reason
     public let stage: Stage
 
+    public var needsSaveRecovery: Bool {
+        switch reason {
+        case .storage, .provisionalWrite, .commitWrite, .provisionalAck, .commitAck: true
+        default: false
+        }
+    }
+
+    fileprivate static func persistence(committing: Bool, ack: Bool) -> Self {
+        let reason: Reason = ack ? (committing ? .commitAck : .provisionalAck)
+                                 : (committing ? .commitWrite : .provisionalWrite)
+        return Self(reason: reason, stage: .saving)
+    }
+
     static let incomplete = Self(reason: .incomplete, stage: .stream)
 
     private init(reason: Reason, stage: Stage) {
@@ -889,6 +965,7 @@ change(transport + 'PairingOperation.swift', [
         let prefix = "pair_setup_"
         guard failure.code.hasPrefix(prefix),
               let reason = Reason(rawValue: String(failure.code.dropFirst(prefix.count))),
+              !([Reason.provisionalWrite, .commitWrite, .provisionalAck, .commitAck].contains(reason)),
               let stage = Stage(rawValue: failure.stage) else { return nil }
         self.init(reason: reason, stage: stage)
     }

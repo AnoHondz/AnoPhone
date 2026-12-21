@@ -604,6 +604,13 @@ struct PhoneSetup: View {
             }
             guard !Task.isCancelled else { return }
             guard model.pairedNow, let selected = model.justPairedDevice else {
+                // A lost acknowledgement can leave a usable record. Re-enter normal
+                // discovery first instead of forcing a second pairing over it.
+                if model.needsPairingSaveRecovery {
+                    journey.record(.blocked(.pairingRejected))
+                    fail("SkyPhone couldn’t confirm the pairing was saved. Keep this iPhone unlocked and tap Try again to check for a saved pairing.")
+                    return
+                }
                 switch model.pairingAttempt?.failure {
                 case .backgroundExpired:
                     journey.record(.blocked(.backgroundExpired))
