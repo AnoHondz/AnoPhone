@@ -21,18 +21,19 @@ device. If you choose to enable it, follow the system prompts. Return to
 SkyPhone and tap **Continue** once it’s on.
 
 If the switch is missing, expand **Developer Mode not showing?** to restart
-discovery immediately, then reopen **Settings → Privacy & Security → Developer Mode**.
+discovery. Return to the main Settings screen and reopen **Privacy & Security**.
+SkyPhone reports whether it can see its own service locally. Only you can
+check whether the switch is visible and on. Discovery failures expand help automatically.
 If you already had a pairing
 code this ends that attempt. Get a fresh code when you resume setup.
 
-Tap **Still missing?** for a wired option. Connect your device by cable to a
+Tap **Still missing?** to check **Settings → Wi-Fi** and **Settings →
+Privacy & Security → Local Network → SkyPhone**, then retry on this device.
+If the switch is still missing and you have a Mac, connect your device by cable to a
 trusted Mac with Xcode installed. Choose **Xcode → Open Developer Tool →
 Device Hub**, select your device and click **Pair** if shown. Reopen **Settings → Privacy &
 Security** on your device and look for [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
 
-Without a Mac, check **Settings → Wi-Fi** and **Settings →
-Privacy & Security → Local Network → SkyPhone**, then retry on this device.
-Discovering the pairing service does not confirm the switch is visible or on.
 Preparing developer services for screen and touch is a separate step.
 
 ### If Settings says the connection was invalidated

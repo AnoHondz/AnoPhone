@@ -27,7 +27,21 @@ struct PhoneSetup: View {
     @State private var issue = ""
     @State private var openSettings = false
     @State private var retryPair = false
-    @State private var discoveryIssue: String?
+    private enum DiscoveryStatus {
+        case checking, visibleLocally, unavailable, notVisible, denied, stopped
+
+        var message: String {
+            switch self {
+            case .checking: "Checking the local network…"
+            case .visibleLocally: "SkyPhone is visible on the local network. Check Developer Mode in Settings."
+            case .unavailable: "SkyPhone couldn’t start discovery. Check Wi-Fi and Local Network access before retrying."
+            case .notVisible: "SkyPhone couldn’t find its pairing service. Check Wi-Fi and Local Network access before retrying."
+            case .denied: "Local Network access is blocked. Open SkyPhone settings, turn on Local Network, then return and try again."
+            case .stopped: "Discovery stopped. If Developer Mode is still missing, try again."
+            }
+        }
+    }
+    @State private var discoveryStatus: DiscoveryStatus = .checking
     @State private var retriedDiscovery = false
     @State private var helpExpanded = false
     @State private var needsReplacementCode = false
@@ -142,7 +156,7 @@ struct PhoneSetup: View {
         let device = UIDevice.current
         let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "unknown"
         let vpn = model.localConnection.status == .connected ? "connected" : "not connected"
-        let network = model.lastFailure == .localNetworkDenied ? "denied" : "unknown"
+        let network = (stage == .reveal && discoveryStatus == .denied) || model.lastFailure == .localNetworkDenied ? "denied" : "unknown"
         return [
             "SkyPhone \(build), \(device.model), \(device.systemName) \(device.systemVersion)",
             "VPN now: \(vpn), local network permission: \(network)",
@@ -268,21 +282,20 @@ struct PhoneSetup: View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
-                        Text("Try using a Mac").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        Text("Check this \(deviceName) first").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        item("wifi","Check Wi-Fi","In Settings → Wi-Fi, turn on Wi-Fi and join a network.")
+                        item("network","Allow Local Network access","In Settings → Privacy & Security → Local Network, turn on \(appName).")
+                        primary("Try again on this \(deviceName)") {
+                            showModeHelp = false
+                            retryDiscovery(.retryAfterHelp)
+                        }
+                        Divider()
+                        Text("Optional Mac setup").font(.title.bold()).accessibilityAddTraits(.isHeader)
                         item("1.circle.fill","Connect your \(deviceName)","Connect by cable to a trusted Mac with Xcode installed. Tap Trust if prompted.")
                         item("2.circle.fill","Start pairing in Xcode","Choose Xcode → Open Developer Tool → Device Hub. Select your \(deviceName) and click Pair if shown.")
                         item("3.circle.fill","Check Settings again","On your \(deviceName), reopen Settings → Privacy & Security and look for Developer Mode.")
                         Link("Apple’s Developer Mode guide",destination:URL(string:"https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device")!)
                             .font(.subheadline.weight(.semibold)).frame(minHeight:44)
-                        Divider()
-                        Text("No Mac?").font(.headline).accessibilityAddTraits(.isHeader)
-                        item("wifi","Check Wi-Fi","In Settings → Wi-Fi, turn on Wi-Fi and join a network.")
-                        item("network","Allow Local Network access","In Settings → Privacy & Security → Local Network, turn on \(appName).")
-                        primary("Try again on this \(deviceName)") {
-                            journey.record(.recovery(.retryAfterHelp))
-                            showModeHelp = false
-                            reveal()
-                        }
                     }.padding(24)
                 }
                 .navigationTitle("Developer Mode missing?").navigationBarTitleDisplayMode(.inline)
@@ -389,7 +402,7 @@ struct PhoneSetup: View {
     private var developerModeInstructions: some View {
         VStack(alignment:.leading,spacing:12) {
             if retriedDiscovery {
-                item("1.circle.fill","Check Settings again","Reopen Settings → Privacy & Security → Developer Mode. If it appears, turn it on.")
+                item("1.circle.fill","Check Settings again","Back out to the main Settings screen. Reopen Settings → Privacy & Security → Developer Mode. Turn it on and follow the prompts.")
             } else {
                 item("1.circle.fill","Open Settings","Go to Privacy & Security → Developer Mode. Turn it on and follow the prompts.")
             }
@@ -414,22 +427,28 @@ struct PhoneSetup: View {
                 .accessibilityHint(helpExpanded ? "Hides help." : "Shows help and tries to reveal Developer Mode in Settings.")
                 if helpExpanded {
                     VStack(spacing:8) {
-                        if let discoveryIssue {
-                            Text(discoveryIssue).font(.footnote).foregroundStyle(.secondary)
+                        HStack {
+                            if discoveryStatus == .checking { ProgressView().controlSize(.small) }
+                            Text(discoveryStatus.message)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal:false,vertical:true)
                         }
+                        if discoveryStatus == .denied { appSettingsButton }
+                        Button("Still missing?") {
+                            journey.record(.recovery(.macHelp))
+                            showModeHelp = true
+                        }
+                        .frame(minHeight:44)
+                        .accessibilityHint("Shows Wi-Fi, Local Network and optional Mac steps.")
                         Button(action:{ retryDiscovery(.discoveryRetry) }) {
                             Label("Try showing Developer Mode again",systemImage:"arrow.clockwise")
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth:.infinity,minHeight:36)
                         }
                         .buttonStyle(.bordered)
-                        Button("Still missing?") {
-                            journey.record(.recovery(.macHelp))
-                            showModeHelp = true
-                        }
-                        .frame(minHeight:44)
-                        .accessibilityHint("Shows Mac pairing steps and network settings.")
-                        if retriedDiscovery || discoveryIssue != nil { reportButton }
+                        .disabled(discoveryStatus == .checking)
+                        reportButton
                     }
                     .font(.subheadline.weight(.semibold))
                 }
@@ -440,6 +459,13 @@ struct PhoneSetup: View {
                  : "Tap Continue once Developer Mode is on.")
             if modeDisabled { reportButton }
         }.card()
+    }
+
+    private var appSettingsButton: some View {
+        Button("Open SkyPhone settings") {
+            journey.record(.recovery(.openSettings))
+            UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!)
+        }
     }
 
     private func retryDiscovery(_ source: SetupJourney.Recovery) {
@@ -499,7 +525,7 @@ struct PhoneSetup: View {
                 }
                 Button("Check again without downloading") { journey.record(.recovery(.checkWithoutDownload)); begin() }
             } else {
-                if openSettings { Button("Open SkyPhone settings") { journey.record(.recovery(.openSettings)); UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) } }
+                if openSettings { appSettingsButton }
                 if phoneCheck == .discovery && connectionSource == .saved && !retryPair {
                     Button("Pair again") {
                         journey.record(.recovery(.pairAgain))
@@ -539,7 +565,7 @@ struct PhoneSetup: View {
     private func reveal() {
         let previous = work
         previous?.cancel()
-        discoveryIssue = nil
+        discoveryStatus = .checking
         journey.record(.step(.mode))
         stage = .reveal
         work = Task {
@@ -556,9 +582,19 @@ struct PhoneSetup: View {
             }
             guard model.canStart, let name = try? await model.pairingServiceName(),
                   !Task.isCancelled, model.canStart else {
-                if !Task.isCancelled { journey.record(.blocked(.discoveryUnavailable)); discoveryIssue = "Couldn’t start discovery. Check your connection and try again." }
+                if !Task.isCancelled {
+                    journey.record(.blocked(.discoveryUnavailable))
+                    discoveryStatus = .unavailable
+                    helpExpanded = true
+                }
                 return
             }
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-simulateDiscoveryDenied") {
+                showDiscoveryDenial()
+                return
+            }
+            #endif
             let parameters = NWParameters.tcp
             parameters.includePeerToPeer = true
             let browser = NWBrowser(for: .bonjour(type:"_remotepairing-pairable-host._tcp", domain:"local."), using:parameters)
@@ -568,10 +604,19 @@ struct PhoneSetup: View {
             var visibleLocally = false
             let start = ContinuousClock.now
             while model.pairing && !Task.isCancelled {
+                // An empty browse alone says nothing about permission.
+                switch browser.state {
+                case .waiting(.dns(-65570)), .failed(.dns(-65570)):
+                    showDiscoveryDenial()
+                    await model.cancelPairing()
+                    return
+                default: break
+                }
                 if !visibleLocally && model.advertising && browser.browseResults.contains(where: {
                     guard case let .service(found, _, _, _) = $0.endpoint else { return false }
                     return found == name
                 }) {
+                    discoveryStatus = .visibleLocally
                     visibleLocally = true
                     journey.record(.step(.visible))
                 }
@@ -579,12 +624,25 @@ struct PhoneSetup: View {
                 do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
             }
             guard !Task.isCancelled else { return }
+            let denied = model.lastFailure == .localNetworkDenied
             await model.cancelPairing()
-            if !Task.isCancelled && !visibleLocally {
+            guard !Task.isCancelled else { return }
+            if denied {
+                showDiscoveryDenial()
+            } else if visibleLocally {
+                discoveryStatus = .stopped
+            } else {
                 journey.record(.blocked(.discoveryNotVisible))
-                discoveryIssue = "Couldn’t find this device. Check Wi-Fi and Local Network access."
+                discoveryStatus = .notVisible
+                helpExpanded = true
             }
         }
+    }
+
+    private func showDiscoveryDenial() {
+        journey.record(.blocked(.localNetworkDenied))
+        discoveryStatus = .denied
+        helpExpanded = true
     }
 
     private func continueAfterModeCheck() {
