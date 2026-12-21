@@ -27,6 +27,17 @@ final class SessionConnection {
         }
     }
     enum DenialWrite: String { case notAttempted, saved, failed }
+    // Never copy server text, identifiers or arbitrary codes into analytics.
+    enum ForbiddenCode: String {
+        case missing, other, access_denied, permission_denied, insufficient_permissions
+        case invalid_token, token_expired, unsupported_country_region_territory, rate_limit_exceeded
+        init(parsed: Any?) {
+            let error = (parsed as? [String:Any])?["error"] as? [String:Any]
+            guard let code = error?["code"] as? String else { self = .missing; return }
+            self = Self(rawValue:code) ?? .other
+        }
+    }
+    var forbiddenCode: ForbiddenCode = .missing
     var forbiddenBody: ForbiddenBody?
     var denialWrite: DenialWrite = .notAttempted
     var availabilityAtRequest: SkydiveAvailability?
@@ -35,6 +46,7 @@ final class SessionConnection {
     var forbiddenProperties: [String:String] {
         guard stage == .sessionAnswer, httpStatus == 403, let forbiddenBody else { return [:] }
         return ["session_403_body":forbiddenBody.rawValue,
+                "session_403_code":forbiddenCode.rawValue,
                 "session_403_availability":availabilityAtRequest?.rawValue ?? "notChecked",
                 "session_403_denial_write":denialWrite.rawValue,
                 "session_403_auth":refreshed ? "refreshed" : "original"]

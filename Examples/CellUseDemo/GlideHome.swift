@@ -65,6 +65,12 @@ struct GlideHome: View {
         }
     }
 
+    private func recheckDeniedAccess() async {
+        guard let result = await account.recheckDeniedAccess() else { return }
+        if result == .available { live.clearSessionMessage() }
+        SkyPhoneAnalytics.denialRechecked(result)
+    }
+
     private var showVPNWarning: Bool {
         model.possibleVPNConflict && !account.needsAccessDecision && account.signedIn && !account.skydiveAccessDenied &&
         !live.active && !account.busy && reconnect == nil && canStart && problem.isEmpty
@@ -102,8 +108,8 @@ struct GlideHome: View {
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
         if !account.signedIn { return "Talk to your iPhone" }
-        if account.skydiveAccessDenied { return "Skydive access required" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
+        if account.skydiveAccessDenied { return "Session declined" }
         if account.availability == .unavailable { return "Skydive unavailable" }
         if account.needsAccessDecision { return "Couldn’t verify access" }
         if showVPNWarning { return "Check your connection" }
@@ -118,10 +124,15 @@ struct GlideHome: View {
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
         }
         if !account.signedIn { return "Use your voice to navigate apps." }
-        if account.skydiveAccessDenied {
-            return "This account doesn’t have access to Skydive on ChatGPT. Connect an account with access to start a session."
-        }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
+        if account.skydiveAccessDenied {
+            switch account.denialCheck {
+            case .unavailable: return "Skydive isn’t available for this account right now. Switch accounts or check again later."
+            case .unknown: return "Couldn’t verify Skydive access. Check your connection and try again."
+            case .saveFailed: return "Couldn’t save the access check. Unlock your iPhone and try again."
+            default: return "ChatGPT declined this session (HTTP 403). Check Skydive access again or switch accounts."
+            }
+        }
         if account.availability == .unavailable {
             return "Skydive isn’t available for this ChatGPT account right now. Switch accounts or check again later."
         }
@@ -145,7 +156,8 @@ struct GlideHome: View {
         if account.busy { return "Cancel sign-in" }
         if !account.signedIn { return "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking access…" }
-        if account.skydiveAccessDenied || account.availability == .unavailable { return "Switch ChatGPT account" }
+        if account.skydiveAccessDenied { return "Check access again" }
+        if account.availability == .unavailable { return "Switch ChatGPT account" }
         if account.needsAccessDecision { return "Check again" }
         return canStart ? "Start session" : "Set up phone control"
     }
@@ -166,8 +178,11 @@ struct GlideHome: View {
 
     private func beginSharing(fromShortcut: Bool) {
         if !account.signedIn { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = false; authorize = true }
-        else if account.skydiveAccessDenied { SkyPhoneAnalytics.gate(.blocked, reason:.accessDenied); confirmAccountSwitch = true }
         else if account.checkingAccess || needsInitialCheck { return }
+        else if account.skydiveAccessDenied {
+            guard !fromShortcut else { return }
+            Task { await recheckDeniedAccess() }
+        }
         else if account.availability == .unavailable { confirmAccountSwitch = true }
         else if account.needsAccessDecision { Task { await checkAccess(.retry) } }
         else if !canStart { setup = true }
@@ -426,7 +441,9 @@ struct GlideHome: View {
                         else { beginSharing(fromShortcut:false) }
                     } label: {
                         HStack(spacing:10) {
-                            if account.skydiveAccessDenied || account.availability == .unavailable {
+                            if account.skydiveAccessDenied {
+                                Image(systemName:"arrow.clockwise").font(.title3.weight(.semibold))
+                            } else if account.availability == .unavailable {
                                 Image(systemName:"person.crop.circle").font(.title3.weight(.semibold))
                             } else if reconnect == nil && !account.busy && !account.needsAccessDecision && account.signedIn && canStart {
                                 Image(systemName:"waveform").font(.title3.weight(.semibold))
@@ -445,7 +462,12 @@ struct GlideHome: View {
                         .contentShape(Capsule())
                     }.buttonStyle(.plain).frame(maxWidth:380)
                     .disabled(account.checkingAccess || needsInitialCheck)
-                    if account.needsAccessDecision && !account.checkingAccess {
+                    if account.skydiveAccessDenied && !account.checkingAccess && !account.busy {
+                        Button("Switch ChatGPT account") {
+                            SkyPhoneAnalytics.gate(.blocked, reason:.accessDenied)
+                            confirmAccountSwitch = true
+                        }.frame(minHeight:44)
+                    } else if account.needsAccessDecision && !account.checkingAccess {
                         if account.availability == .unavailable {
                             Button("Check again") { Task { await checkAccess(.retry) } }
                                 .frame(minHeight:44)
@@ -474,7 +496,7 @@ struct GlideHome: View {
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
-            if account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
+            if account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
                 ScrollView { content.frame(minHeight:geo.size.height) }
                     .scrollBounceBehavior(.basedOnSize)
             } else {

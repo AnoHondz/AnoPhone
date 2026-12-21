@@ -8,7 +8,7 @@ cat > "$tmp/Scheduler.swift" <<'SWIFT'
 import Foundation
 @MainActor final class UIApplication {
     static let shared = UIApplication()
-    enum State { case active, background }
+    enum State { case active, inactive, background }
     var applicationState = State.active
 }
 class BGTask {
@@ -53,9 +53,20 @@ final class BGContinuedProcessingTaskRequest {
             if let outcome=signal.reason { outcomes.append(outcome) }
         }
         journey.start(returning:false)
-        func begin() {
+        func arm() {
             work.start(journey:journey, granted:{grants += 1}, expired:{expirations += 1})
         }
+        func begin() {
+            arm()
+            work.prepareForSettings()
+        }
+        arm()
+        work.update(.codeShown)
+        precondition(scheduler.callbacks.isEmpty)
+        work.finish(success:false)
+        work.prepareForSettings()
+        precondition(scheduler.callbacks.isEmpty)
+        UIApplication.shared.applicationState = .inactive
         scheduler.refuse = true
         begin()
         precondition(!work.running && outcomes == ["fallback"])
@@ -67,11 +78,17 @@ final class BGContinuedProcessingTaskRequest {
         scheduler.reject = false
         begin()
         let old = scheduler.callbacks.last!
-        begin()
+        arm()
+        work.update(.codeShown)
+        let beforeHandoff = scheduler.callbacks.count
+        work.prepareForSettings()
+        precondition(scheduler.callbacks.count == beforeHandoff + 1)
         let stale=BGContinuedProcessingTask()
         old(stale)
         precondition(!work.running && stale.completions == [false] && grants == 0)
-        work.update(.codeShown)
+        let registrations = scheduler.callbacks.count
+        work.prepareForSettings()
+        precondition(scheduler.callbacks.count == registrations)
         let active=BGContinuedProcessingTask()
         scheduler.callbacks.last!(active)
         precondition(work.running && active.progress.completedUnitCount == 2 && grants == 1)
@@ -93,6 +110,9 @@ final class BGContinuedProcessingTaskRequest {
         for _ in 0..<100 where work.running { await Task.yield() }
         precondition(!work.running && expirations == 1 && final.completions == [false])
         precondition(outcomes.suffix(3) == ["granted","granted","expired"])
+        UIApplication.shared.applicationState = .background
+        begin()
+        precondition(outcomes.last == "fallback")
         print("Pairing scheduler fallback, stale callbacks, progress and cleanup passed")
     }
 }

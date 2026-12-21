@@ -25,7 +25,9 @@ To run just this check in Simulator, use the command above with
 `-destination "platform=iOS Simulator,id=$SIMULATOR_ID"` and
 `-only-testing:PhoneChecks/DiscoveryTests/testFirstRunBeforeVPN`.
 The simulator test checks the UI only. Run `testMissingSettingRetriesAndShowsNetworkHelp`
-with a Debug simulator build to simulate VPN approval and check the inline retry, Mac fallback, network instructions and return to setup. Neither
+with a Debug simulator build to simulate VPN approval and check the inline retry, network checks before the optional Mac fallback, and return to setup.
+Run `testDiscoveryDenialOffersSettingsWithoutManualExpansion` to verify the
+simulated denial opens help with a shortcut to app settings. No simulator
 test verifies that iOS shows the switch.
 
 ## Separate first-use test

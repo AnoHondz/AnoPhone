@@ -5,7 +5,7 @@ public struct PairingAttempt: Sendable {
         case starting, codeShown, peerConnected, saving, saved, ready
     }
     public enum Failure: String, Sendable {
-        case timedOut, backgroundExpired, incorrectCode, rejected, authentication
+        case timedOut, backgroundDenied, backgroundExpired, incorrectCode, rejected, authentication
         case connectionLost, secureConnectionFailed, corruptRecord
         case localNetworkDenied, transport, cancelled, developerModeRetry, connectionFailed, developerImage
     }
@@ -26,7 +26,7 @@ public struct PairingAttempt: Sendable {
     }
 
     public var canRefreshCode: Bool {
-        (failure == .backgroundExpired || failure == .timedOut) && (phase == .codeShown || phase == .peerConnected)
+        (failure == .backgroundDenied || failure == .backgroundExpired || failure == .timedOut) && (phase == .codeShown || phase == .peerConnected)
     }
 
     public func elapsed(at now: ContinuousClock.Instant = .now) -> Int {

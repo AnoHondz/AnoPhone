@@ -55,7 +55,7 @@ final class SetupJourney {
         case networkUnavailable, localNetworkDenied, busy, codeTimeout, pairingTimeout
         case pairingRejected, incorrectCode, needsPairing, corruptRecord, authenticationFailed
         case pairingFailed, deviceLocked, imageRequired, imageIncompatible, preparationFailed
-        case mediaFailed, phoneUnreachable, backgroundExpired, connectionLost, secureConnectionFailed
+        case mediaFailed, phoneUnreachable, backgroundDenied, backgroundExpired, connectionLost, secureConnectionFailed
         case deviceOffline
         case downloadFailed, verificationFailed, signingFailed, transferFailed, confirmationFailed
         case savedPairingNotFound, newPairingNotFound

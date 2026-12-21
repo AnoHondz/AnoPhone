@@ -16,6 +16,12 @@ After a successful ChatGPT login, SkyPhone checks account availability before ph
 
 In Mixpanel, use Sign In Completed → Skydive Access Checked filtered to `access_result=available` → Phone Setup Started. For build comparisons starting after the check, attribute the first step to the build of Skydive Access Checked with that same filter. Break down all checks by `access_result` (available, unavailable, unknown) and `check_source` (browser, code, restored, retry). Use only browser and code for immediate post-login results. Checks include returning sign-ins, while Sign In Completed only covers pending onboarding. Count installations separately from attempts. No prior builds can be backfilled.
 
+### Session refusals and recovery in 107
+
+For Live Session Ended with failure stage `sessionAnswer` and HTTP status 403, `session_403_code` records a fixed allowlist of error categories. Missing codes are `missing` and unfamiliar strings are `other`. No free-form error message or raw response is sent. A refusal alone does not establish whether the account is ineligible.
+
+For saved denials, **Check access again** emits **Session Access Rechecked** with `recheck_result` of `available`, `unavailable`, `unknown` or `saveFailed`. Only `available` unlocks a manual start. The check itself never starts sharing. Count a recovery only after a subsequent Live Session Connected, and track First Phone Action Accepted separately. Keep these checks separate from post-login availability.
+
 ## Diagnosing an incomplete setup
 
 Pairing Progress and Pairing Failed keep the original phase, foreground state and attempt duration. Once a record is saved, a failed connection or missing image generates Post Pairing Blocked instead of Pairing Failed. A missing image is a prompt to prepare the phone, not a failed download. Check subsequent preparation events, Setup Blocked and Phone Setup Completed before counting abandonment.
@@ -53,7 +59,9 @@ Count distinct installations, then inspect repeat trips by pairing attempt. Back
 
 ## Pairing background work
 
-For first-run pairing, group **Pairing Background Work** by `setup_reason` and pairing attempt. `granted` means iOS delivered the continued task. `fallback` means registration or submission failed or the app was already inactive. The normal short background task also covers pending requests. Absence of a grant alone does not prove denial. `expired` includes system expiration and cancellation from the system progress UI. No code, peer name or identifier is included.
+For first-run pairing, group **Pairing Background Work** by `setup_reason` and pairing attempt. `granted` means iOS delivered the continued task. `fallback` means registration or submission failed or the app was already in the background (inactive also counted in 106). The normal short background task also covers pending requests. Absence of a grant alone does not prove denial. `expired` includes system expiration and cancellation from the system progress UI. No code, peer name or identifier is included.
+
+In 107 the user still starts pairing in the foreground. SkyPhone requests continued processing on the first transition to inactive during that attempt, which can also be a system interruption. In 106 it requested the task at pairing start. Compare code to background and background to expiry separately. The grant can now come after the code. Count attempts that never leave the app separately. A refused short lease at background entry is reported as `backgroundDenied`, distinct from expiration after a grant.
 
 Compare code to peer and code to saved by distinct installation, with equivalent follow-up. Split by time away and check for success on a later attempt. The 150-second waiting deadline only applies after a grant. The system may end execution earlier. Discovery-only checks never request continued processing.
 

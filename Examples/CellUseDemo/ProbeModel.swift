@@ -1116,11 +1116,16 @@ final class ProbeModel {
 
     // Request time as the app resigns active, before Settings takes over.
     func prepareForSettings() {
-        if pairing && !pairedNow { beginBackgroundLease() }
+        // Inactive also covers temporary interruptions. If the early request
+        // fails, sceneChanged will check again at the actual background transition.
+        if pairing && !pairedNow {
+            pairingWork.prepareForSettings()
+            beginBackgroundLease(preflight: true)
+        }
     }
 
     private var leaseID: UUID?
-    private func beginBackgroundLease() {
+    private func beginBackgroundLease(preflight: Bool = false) {
         guard !pairingWork.running, backgroundLease == .invalid else { return }
         let generation = evidence.generation
         let id = UUID()
@@ -1143,8 +1148,8 @@ final class ProbeModel {
         }
         if backgroundLease == .invalid {
             leaseID = nil
-            if pairing && !pairedNow {
-                pairingFailed(.backgroundExpired)
+            if !preflight && pairing && !pairedNow {
+                pairingFailed(.backgroundDenied)
                 pairingTask?.cancel()
             }
             return
@@ -1173,8 +1178,9 @@ final class ProbeModel {
         guard notificationsAvailable else { return }
         let content = UNMutableNotificationContent()
         content.interruptionLevel = .timeSensitive
-        content.title = "SkyPhone pairing code"
-        content.body = code
+        let deviceName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        content.title = "Pairing only · \(code)"
+        content.body = "“Enter Passcode” means the passcode you use to unlock your \(deviceName)."
         let request = UNNotificationRequest(identifier: "phone-probe-pairing", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }

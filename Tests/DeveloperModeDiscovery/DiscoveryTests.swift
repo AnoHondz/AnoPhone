@@ -29,6 +29,29 @@ final class DiscoveryTests: XCTestCase {
 
     #if targetEnvironment(simulator)
     @MainActor
+    func testDiscoveryDenialOffersSettingsWithoutManualExpansion() throws {
+        continueAfterFailure = false
+        let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-simulateSetupVPN", "-simulateDiscoveryDenied"]
+        app.launch()
+        for label in ["Settings", "Phone control", "Continue"] {
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 10))
+            app.buttons[label].tap()
+        }
+        XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Allow Local Network"].exists)
+        XCTAssertFalse(app.buttons["Continue"].exists)
+        XCTAssertFalse(app.buttons["Try again"].exists)
+        app.buttons["Need help?"].tap()
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Developer Mode help"].exists)
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Start pairing"].exists)
+    }
+
+    @MainActor
     func testMissingSettingRetriesAndShowsNetworkHelp() throws {
         continueAfterFailure = false
         let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
@@ -53,10 +76,12 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Check Settings again"].waitForExistence(timeout: 5))
         let retryPath = NSPredicate(format: "label CONTAINS %@", "Reopen Settings → Privacy & Security → Developer Mode")
         XCTAssertTrue(app.staticTexts.matching(retryPath).firstMatch.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Try using a Mac"].exists)
+        XCTAssertFalse(app.staticTexts["Optional Mac setup"].exists)
         tap(help)
         XCTAssertTrue(app.buttons[retry].waitForNonExistence(timeout: 5))
         tap(help)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons[retry])
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 25), .completed)
         tap(retry)
         tap("Report setup issue")
         let details = app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS %@", "discoveryHelpExpanded", "discoveryRetry")).firstMatch
@@ -68,9 +93,11 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(send.isEnabled)
         app.navigationBars["Review setup report"].buttons["Close"].tap()
         tap("Still missing?")
-        XCTAssertTrue(app.staticTexts["Try using a Mac"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Optional Mac setup"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Start pairing in Xcode"].exists)
-        XCTAssertTrue(app.staticTexts["No Mac?"].exists)
+        let network = app.staticTexts["Check this iPhone first"]
+        XCTAssertTrue(network.exists)
+        XCTAssertLessThan(network.frame.minY, app.staticTexts["Optional Mac setup"].frame.minY)
         XCTAssertTrue(app.staticTexts["Check Wi-Fi"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Allow Local Network access"].exists)
         tap("Try again on this iPhone")
@@ -79,6 +106,9 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         tap("Continue")
         XCTAssertTrue(app.buttons["Start pairing"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Get Settings ready"].exists)
+        XCTAssertTrue(app.staticTexts["“Enter Passcode” means your usual iPhone unlock passcode."].exists)
+        XCTAssertFalse(app.buttons["Restart pairing"].exists)
         XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
     }
 
