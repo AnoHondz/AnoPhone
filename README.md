@@ -34,7 +34,7 @@ Skydive lets you talk to your iPhone across apps. It shares the screen and micro
 
 In **Settings → Phone control**, tap **Start pairing**. Wait for six digits to appear before leaving Skydive. Open the iPhone’s **Settings → Privacy & Security → Developer Mode**, select **Skydive**, and enter the code. Keep it private.
 
-Return to Skydive and tap **Done** when the screen and touch checks finish. Future sessions reuse the saved pairing.
+Return to Skydive. If prompted, tap **Prepare iPhone** to download and personalize the [developer image](Docs/setup.md#prepare-developer-services), or use Xcode on a Mac. Tap **Done** when the screen and touch checks finish. Future sessions reuse the saved pairing.
 
 </details>
 

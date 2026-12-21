@@ -1,4 +1,5 @@
 import Foundation
+import DeviceHubFFI
 import DeviceHubCore
 import DeviceHubMedia
 import NetworkExtension
@@ -57,9 +58,10 @@ enum GlideReconnectError: Error {
         }
     }
 
-    func waitForPhone(_ selected: DeviceSummary) async throws {
-        let deadline = ContinuousClock.now.advanced(by:.seconds(25))
+    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false, timeout: Duration = .seconds(25)) async throws {
+        let deadline = ContinuousClock.now.advanced(by:timeout)
         var requested = false
+        defer { if requested && preparingImage { skyphone_prepare_ddi(nil) } }
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             if requested && readyToStream {
@@ -69,6 +71,9 @@ enum GlideReconnectError: Error {
             }
             if !requested, !backgrounded, canStart, discoveryActive,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
+                if preparingImage {
+                    target.id.rawValue.withCString { skyphone_prepare_ddi($0) }
+                }
                 connect(to:target)
                 requested = true
             }

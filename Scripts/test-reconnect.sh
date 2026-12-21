@@ -14,6 +14,12 @@ trap 'rm -rf "$tmp"' EXIT
 sed -e '/^import DeviceHub/d' -e '/^import NetworkExtension/d' -e 's/UserDefaults.standard/MockDefaults.shared/g' Examples/CellUseDemo/GlideReconnect.swift > "$tmp/reconnect.swift"
 cat > "$tmp/test.swift" <<'SWIFT'
 import Foundation
+@MainActor var imageRequests: [String] = []
+@MainActor var clearedRequests = 0
+@MainActor func skyphone_prepare_ddi(_ id: UnsafePointer<CChar>?) {
+    if let id { imageRequests.append(String(cString: id)) }
+    else { clearedRequests += 1 }
+}
 @MainActor final class MockDefaults {
     static let shared = MockDefaults()
     var values = [String:Any]()
@@ -89,8 +95,24 @@ struct Frame {
         task.cancel()
         do { try await task.value; fatalError() } catch is CancellationError {}
         precondition(model.opened == nil)
+        // A longer preparation window must still time out without selecting
+        // another paired phone, even if the other phone is reachable.
+        let unavailable = model.devices[0]
+        model.devices.append(.init(id:.init(rawValue:"other")))
+        do {
+            try await model.waitForPhone(unavailable, preparingImage:true, timeout:.milliseconds(80))
+            fatalError("Unreachable phone reported ready")
+        } catch GlideReconnectError.unavailable {}
+        precondition(model.opened == nil)
+        model.devices.removeLast()
         model.devices[0].reachability = .reachable
+        precondition(imageRequests.isEmpty && clearedRequests == 0)
         model.fail = true
+        do {
+            try await model.waitForPhone(model.devices[0], preparingImage:true)
+            fatalError("Failed preparation reported ready")
+        } catch GlideReconnectError.unavailable {}
+        precondition(imageRequests == ["two"] && clearedRequests == 1)
         do { try await model.restorePhone(); fatalError() } catch GlideReconnectError.unavailable {}
         model.devices = []
         do { try await model.restorePhone(); fatalError() } catch GlideReconnectError.pairing {}
@@ -110,7 +132,8 @@ struct Frame {
         precondition(!landscape.readyToStream)
         try await landscape.restorePhone()
         precondition(landscape.readyToStream && landscape.latestFrame?.metadata.orientation == .landscape)
-        print("Reconnect, repeated screenshot sessions, cancellation and landscape frame freshness passed")
+        precondition(imageRequests == ["two"] && clearedRequests == 1)
+        print("Image opt-in and cleanup, reconnect, repeated screenshot sessions, cancellation and landscape frame freshness passed")
     }
 }
 SWIFT
