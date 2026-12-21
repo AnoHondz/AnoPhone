@@ -603,7 +603,14 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     transition = UUID()
                     inputSince = .infinity
                     frameTime = .distantPast
-                    clearObservation()
+                    if !geometryChanged, feedback.pending != nil, confirmation != nil {
+                        // A missed capture suspends input. Keep only the baseline
+                        // for the completed gesture, never its touch or queued input.
+                        publishedSample = ScreenSample()
+                        confirmation?.captureInterrupted()
+                    } else {
+                        clearObservation()
+                    }
                     pacing = ScreenPacing()
                     if let newGeometry { setScreenGeometry(newGeometry) }
                     else { cursor = GlideCursor(width:cursor.width,height:cursor.height) }
@@ -1068,7 +1075,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     let sentAt = lastAction
                     confirmedAction = nil
                     let handoff = launch != nil || GlideCursor.requestsHome(body)
-                    confirmation = ScreenConfirmation(before:reference,kind:tapped ? .tap : (handoff ? .launch : .navigation))
+                    let motion: ScreenConfirmation.Kind = verticalScroll || scrollStep != nil ? .scroll : .navigation
+                    confirmation = ScreenConfirmation(before:reference,kind:tapped ? .tap : (handoff ? .launch : motion))
                     feedback.began(at:lastAction,tap:tapped,target:tapPoint)
                     if navigated { cursor = GlideCursor(width:cursor.width,height:cursor.height) }
                     // Wait for a post-input image before acknowledging a tap or lift. If
@@ -1077,16 +1085,16 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     try await frameGate.wait(until:timeout) {
                         feedback.pending != nil && streaming
                     }
-                    // Home and launches can still be animating at the initial
-                    // deadline. Wait for the next stable capture only if the
-                    // screen changed. Wake immediately on publication or reset.
-                    if feedback.pending == sentAt, streaming, confirmation?.handoffInProgress == true {
+                    // Slow captures may not have produced a comparable pair yet.
+                    // Allow one bounded recovery for any input, waking on publication.
+                    if feedback.pending == sentAt, streaming, confirmation?.unchanged == false {
                         try await frameGate.wait(until:timeout.advanced(by:.milliseconds(2600))) {
                             feedback.pending == sentAt && streaming
                         }
                     }
                     if feedback.pending != nil && streaming {
-                        diagnostics.navigationTimeout()
+                        let unchanged = confirmation?.unchanged == true
+                        if !unchanged { diagnostics.navigationTimeout() }
                         // Do not certify a no-op or replay it. Require a new observation
                         // before accepting any further input, including queued commands.
                         confirmation = nil
@@ -1094,7 +1102,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         inputSince = .infinity
                         shareAfter = Date()
                         frameTime = .distantPast
-                        issue = .frameTimeout
+                        issue = unchanged ? .noVisibleChange : .frameTimeout
                         throw GlideError("No visible response to input.")
                     }
                     guard confirmedAction == sentAt, streaming else {
@@ -1128,6 +1136,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     switch issue {
                     case .unsupported, .invalidAction: display(SessionNote(.help,"I can’t perform that action on this iPhone."))
                     case .deliveryFailed, .inputUnavailable: display(SessionNote(.help,"I couldn’t control this screen. Try again."))
+                    case .noVisibleChange:
+                        let message = verticalScroll || scrollStep != nil ? "The page didn’t scroll." : "The screen hasn’t changed."
+                        display(SessionNote(.help,message))
                     case .frameTimeout: display(SessionNote(.help,"I couldn’t see an updated screen."))
                     default: break
                     }

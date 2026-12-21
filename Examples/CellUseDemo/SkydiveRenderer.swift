@@ -148,15 +148,23 @@ struct ScreenSample: Sendable {
 }
 
 struct ScreenConfirmation {
-    enum Kind { case tap, navigation, launch }
+    enum Kind { case tap, navigation, scroll, launch }
     let before: ScreenSample
     let kind: Kind
     private var candidate: ScreenSample?
     private var last = Date.distantPast
 
-    // Only extend a handoff that has visibly begun. An unchanged or blank
-    // view cannot earn more time, and the second watchdog never restarts.
-    var handoffInProgress: Bool { kind == .launch && candidate != nil }
+    private var unchangedFrames = 0
+
+    // A single frame can still be the capture in flight at input time.
+    // Two unchanged observations are a no-op, not a capture outage.
+    var unchanged: Bool { unchangedFrames >= 2 }
+
+    mutating func captureInterrupted() {
+        // Never compare across a gap. Require fresh evidence after recovery.
+        candidate = nil
+        unchangedFrames = 0
+    }
 
     init(before: ScreenSample, kind: Kind) {
         self.before = before
@@ -169,8 +177,20 @@ struct ScreenConfirmation {
         guard stamp > last else { return false }
         last = stamp
         if kind == .tap && switchChanged { return true }
-        let minimum = kind == .launch ? max(8,sample.count/50) : 4
-        guard sample.hasContent, let changed = sample.changed(from:before), changed >= minimum else {
+        // A small spinner can keep changing on an otherwise stationary list.
+        // Require broader motion for scrolling without penalizing small taps.
+        let minimum: Int
+        switch kind {
+        case .launch: minimum = max(8,sample.count/50)
+        case .scroll: minimum = max(4,sample.count/400)
+        case .tap, .navigation: minimum = 4
+        }
+        guard sample.hasContent, let changed = sample.changed(from:before) else {
+            captureInterrupted()
+            return false
+        }
+        unchangedFrames = changed < minimum ? unchangedFrames + 1 : 0
+        guard changed >= minimum else {
             candidate = nil
             return false
         }
