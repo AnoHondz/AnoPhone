@@ -78,14 +78,17 @@ final class BGContinuedProcessingTaskRequest {
         scheduler.reject = false
         begin()
         let old = scheduler.callbacks.last!
-        begin()
+        arm()
+        work.update(.codeShown)
+        let beforeHandoff = scheduler.callbacks.count
+        work.prepareForSettings()
+        precondition(scheduler.callbacks.count == beforeHandoff + 1)
         let stale=BGContinuedProcessingTask()
         old(stale)
         precondition(!work.running && stale.completions == [false] && grants == 0)
         let registrations = scheduler.callbacks.count
         work.prepareForSettings()
         precondition(scheduler.callbacks.count == registrations)
-        work.update(.codeShown)
         let active=BGContinuedProcessingTask()
         scheduler.callbacks.last!(active)
         precondition(work.running && active.progress.completedUnitCount == 2 && grants == 1)
