@@ -30,7 +30,7 @@ struct ReviewerDemo: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Full SkyPhone session") {
-                    Text("Connect a ChatGPT account with SkyPhone access from the home screen to test live AI, streaming, and control across apps.")
+                    Text("From the home screen, connect an account with access to Skydive on ChatGPT to test live AI, streaming, and control across apps.")
                 }
             }
             .navigationTitle("Reviewer demo")

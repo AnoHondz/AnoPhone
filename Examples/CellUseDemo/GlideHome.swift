@@ -102,7 +102,7 @@ struct GlideHome: View {
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
         if !account.signedIn { return "Talk to your iPhone" }
-        if account.skydiveAccessDenied { return "SkyPhone access required" }
+        if account.skydiveAccessDenied { return "Skydive access required" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
         if account.availability == .unavailable { return "Skydive unavailable" }
         if account.needsAccessDecision { return "Couldn’t verify access" }
@@ -119,7 +119,7 @@ struct GlideHome: View {
         }
         if !account.signedIn { return "Use your voice to navigate apps." }
         if account.skydiveAccessDenied {
-            return "This ChatGPT account doesn’t have SkyPhone access. Connect an account with access to start a session."
+            return "This account doesn’t have access to Skydive on ChatGPT. Connect an account with access to start a session."
         }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
         if account.availability == .unavailable {
@@ -372,6 +372,15 @@ struct GlideHome: View {
                         subtitleText
                     }
                 }.padding(.top,12)
+                if account.signedIn && account.skydiveAccessDenied && !account.busy &&
+                    !live.active && reconnect == nil {
+                    Link(
+                        "See who can use Skydive",
+                        destination: URL(string:"https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows")!
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight:44)
+                }
                 if let update = live.unreadUpdate {
                     Button(action:openLiveReply) {
                         Label(update.kind == .help ? "Review help request" : "Read latest reply",
@@ -586,7 +595,7 @@ struct GlideHome: View {
             }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text("Sign out of this account, then connect one with SkyPhone access.")
+            Text("Sign out, then connect an account with access to Skydive on ChatGPT.")
         }
         .sheet(isPresented:$explainNotifications) {
             NavigationStack {
