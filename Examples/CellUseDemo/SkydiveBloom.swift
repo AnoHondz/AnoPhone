@@ -192,3 +192,189 @@ private struct GlassView: UIViewRepresentable {
         }
     }
 }
+
+/// Keep the Metal view in its home layout throughout the descent.
+struct SkydiveArrival: ViewModifier {
+    let size: CGFloat
+    let viewport: CGSize
+    let insets: EdgeInsets
+    let skip: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var start: Date?
+    @State private var finished = false
+
+    private let impact = 1.42
+    private var duration: Double { impact + Landing.duration }
+
+    func body(content: Content) -> some View {
+        TimelineView(.animation(paused: finished || start == nil)) { tick in
+            let elapsed = start.map { tick.date.timeIntervalSince($0) } ?? 0
+            let t = finished || skip ? duration : max(0, elapsed)
+            let height = viewport.height + insets.top + insets.bottom
+            let width = viewport.width + insets.leading + insets.trailing
+            let launchSize = min(width * 0.72, height * 0.60)
+            let top = insets.top
+            // Center the whole lockup, including the 20pt gap and 50pt title in Launch.storyboard.
+            let launchY = (height - 20 - 50) / 2
+            let dive = smooth(t, 0.06, 1.04)
+            let catchUp = smooth(t, 1.02, impact)
+            let fade = smooth(t, 0.95, impact)
+            let handoff = smooth(t, 0.16, 0.42)
+            let scale = launchSize / size * (1 - dive) + 0.55 * dive + 0.45 * catchUp
+            let landing = Landing(time: t - impact)
+            let compression = landing.compression
+            let diameter = size
+            let approach = max(0, min(1, (t - impact + 0.4) / 0.4))
+            let remaining = Landing.speed * 0.4 / 3 * (1 - approach * approach * approach)
+            let contact = smooth(t, impact - 0.18, impact) * (1 - smooth(t, duration - 0.24, duration))
+            content
+                .opacity(min(1, handoff * 3))
+                .overlay {
+                    if handoff < 1 {
+                        Image("LaunchBloom").resizable().frame(width:size, height:size)
+                            .opacity(1 - handoff).accessibilityHidden(true)
+                    }
+                }
+                // Preserve volume as the soft body flattens against the landing plane.
+                .scaleEffect(x: scale / sqrt(1 - compression), y: scale * (1 - compression))
+                .visualEffect { view, proxy in
+                    let home = proxy.frame(in: .named("home")).midY + top
+                    // Match Launch.storyboard, then descend toward the actual home position.
+                    let descent = (launchY - home) * (1 - dive) - diameter * remaining * dive
+                    // Move the center down by half the lost height to keep the base planted.
+                    return view.offset(y: descent + diameter * (compression / 2 - landing.lift))
+                }
+                .background {
+                    if contact > 0 {
+                        Ellipse()
+                            .fill(Color(red: 0.07, green: 0.23, blue: 0.48))
+                            .frame(width: size * (0.66 + compression), height: size * 0.065)
+                            .blur(radius: size * (0.04 + landing.lift * 0.22))
+                            .opacity(contact * 0.21 / (1 + 9 * landing.lift))
+                            .offset(y: size * 0.50)
+                            .allowsHitTesting(false)
+                    }
+                    if fade < 1 {
+                        GeometryReader { proxy in
+                            let frame = proxy.frame(in: .named("home"))
+                            let targetY = frame.midY + top - diameter * remaining
+                            let focusY = launchY + (targetY - launchY) * dive
+                            DiveSky(time: t, dive: dive, focusY: focusY)
+                                .frame(width: width, height: height)
+                                .overlay(alignment: .top) {
+                                    if t < 0.41 {
+                                        Text("Skydive")
+                                            .font(.system(size: 42, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(height: 50)
+                                            .offset(y: launchY + launchSize / 2 + 20)
+                                            .opacity(1 - smooth(t, 0.07, 0.41))
+                                    }
+                                }
+                                .position(x: width / 2 - insets.leading - frame.minX, y: height / 2 - top - frame.minY)
+                                .opacity(1 - fade)
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+        }
+        .task(id: phase) {
+            guard !finished else { return }
+            guard phase == .active else {
+                if phase == .background || start != nil { finished = true }
+                return
+            }
+            start = Date()
+            try? await Task.sleep(for: .seconds(duration))
+            finished = true
+        }
+        .onChange(of: skip, initial: true) { _, skip in
+            if skip { finished = true }
+        }
+    }
+
+    private func smooth(_ time: Double, _ start: Double, _ end: Double) -> Double {
+        let u = min(1, max(0, (time - start) / (end - start)))
+        return u * u * (3 - 2 * u)
+    }
+
+}
+
+/// Distances are in icon diameters. Alternate a damped spring on contact
+/// with free flight under constant gravity, losing energy on each landing.
+private struct Landing {
+    static let speed = 3.6
+    private static let gravity = 8.8
+    private static let restitution = 0.56
+    private static let contactTime = 0.145
+    private static let firstFlight = 2 * speed * restitution / gravity
+    static let duration = 3 * contactTime + firstFlight * (1 + restitution)
+
+    var lift = 0.0
+    var compression = 0.0
+
+    init(time: Double) {
+        guard time >= 0, time < Self.duration else { return }
+        var elapsed = time
+        var velocity = Self.speed
+        for bounce in 0...2 {
+            if elapsed < Self.contactTime {
+                let u = elapsed / Self.contactTime
+                // The final contact dissipates the remaining energy without another takeoff.
+                let spring = bounce == 2 ? u * (1 - u) * (1 - u)
+                    : sin(.pi * u) * pow(Self.restitution, u) / .pi
+                compression = 2 * velocity * Self.contactTime * spring
+                return
+            }
+            elapsed -= Self.contactTime
+            velocity *= Self.restitution
+            let flight = 2 * velocity / Self.gravity
+            if elapsed < flight {
+                lift = elapsed * (velocity - Self.gravity * elapsed / 2)
+                return
+            }
+            elapsed -= flight
+        }
+    }
+}
+
+private struct DiveSky: View {
+    let time: Double
+    let dive: Double
+    let focusY: CGFloat
+
+    var body: some View {
+        Image("LaunchSky")
+            .resizable().scaledToFill()
+            .scaleEffect(1 + 2.8 * dive * dive, anchor: .bottom)
+            .overlay {
+                Canvas { context, size in
+                    let origin = CGPoint(x: size.width / 2, y: focusY)
+                    // Project short trails at progressively smaller depths toward the camera.
+                    for i in 0..<136 {
+                        let angle = Double(i) * 2.399963
+                        let layer = Double(i % 7) / 6
+                        let seed = sin(Double(i) * 72.359) * 43758.5453
+                        let travel = time * time * (0.9 + layer) + abs(seed)
+                        let z = 1 - travel.truncatingRemainder(dividingBy: 1)
+                        let radius = size.width * (0.065 + 0.08 * layer)
+                        func point(_ depth: Double) -> CGPoint {
+                            let r = radius / max(0.02, depth)
+                            return CGPoint(x: origin.x + cos(angle) * r, y: origin.y + sin(angle) * r * 1.6)
+                        }
+                        let head = point(z)
+                        let tail = point(z + 0.32 * dive)
+                        var path = Path()
+                        path.move(to: tail)
+                        path.addLine(to: head)
+                        let light = Color.white.opacity(dive * (1 - z) * (0.45 + layer * 0.55))
+                        context.stroke(path, with: .linearGradient(Gradient(colors: [.clear, light]),
+                                       startPoint: tail, endPoint: head), lineWidth: 0.5 + layer * 1.5)
+                    }
+                }
+                .blendMode(.plusLighter)
+            }
+            .clipped()
+    }
+}
