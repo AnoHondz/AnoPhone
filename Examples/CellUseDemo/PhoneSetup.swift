@@ -40,11 +40,11 @@ struct PhoneSetup: View {
     @State private var tools = false
 
     enum Stage {
-        case welcome, starting, reveal, pair, pairing, expired, choose, finding, ready, failed
+        case welcome, starting, reveal, preparingPairing, pair, pairing, expired, choose, finding, ready, failed
         var progress: Int {
             switch self {
             case .welcome, .starting: 1
-            case .reveal: 2
+            case .reveal, .preparingPairing: 2
             default: 3
             }
         }
@@ -79,7 +79,7 @@ struct PhoneSetup: View {
         modeDisabled || (!returning && !completedModeStep && model.devices.isEmpty && !model.hasSession)
     }
 
-    private var busy: Bool { [.starting,.reveal,.pairing,.finding].contains(stage) }
+    private var busy: Bool { [.starting,.reveal,.preparingPairing,.pairing,.finding].contains(stage) }
     private var pairingStep: Bool { stage == .pair || stage == .pairing }
     private var showingMode: Bool { stage == .reveal || (stage == .welcome && modeDisabled) }
     private var compactHeader: Bool { pairingStep || showingMode }
@@ -91,6 +91,7 @@ struct PhoneSetup: View {
             if modeDisabled { "Turn on Developer Mode" }
             else { returning ? "Reconnect your iPhone" : "Give SkyPhone control" }
         case .reveal: "Turn on Developer Mode"
+        case .preparingPairing: "Preparing to pair"
         case .starting: "Setting up SkyPhone"
         case .pair: UIDevice.current.userInterfaceIdiom == .pad ? "Pair this iPad" : "Pair this iPhone"
         case .pairing:
@@ -111,6 +112,7 @@ struct PhoneSetup: View {
             return returning ? "SkyPhone will use your saved pairing. Keep your iPhone unlocked and Wi-Fi on." : "SkyPhone needs a local connection to see your screen and tap for you. You choose when to share with OpenAI."
         case .reveal:
             return modeDetail
+        case .preparingPairing: return nil
         case .starting: return "Allow the requests from iOS. You may need to enter your iPhone passcode."
         case .pair: return "Have Settings ready at Developer Mode. Tap Start pairing, remember the six digits, then switch to Settings right away."
         case .pairing:
@@ -595,7 +597,7 @@ struct PhoneSetup: View {
     private func endDiscovery(continueSetup:Bool = false) {
         let previous = work
         previous?.cancel()
-        stage = .starting
+        stage = .preparingPairing
         work = Task {
             await previous?.value
             await model.cancelPairing()
