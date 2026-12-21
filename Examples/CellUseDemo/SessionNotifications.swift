@@ -14,7 +14,7 @@ struct NotificationSetup: View {
                 VStack(spacing:12) {
                     Text("A little help? 👋")
                         .font(.largeTitle.bold()).tracking(-0.7).accessibilityAddTraits(.isHeader)
-                    Text("Turn on notifications so SkyPhone can give you a nudge if it gets stuck, even when you’re in another app.")
+                    Text("Get replies and help requests while you’re in another app. To see them during Focus, allow Time Sensitive notifications in your Focus settings.")
                         .foregroundStyle(.secondary).lineSpacing(3)
                         .fixedSize(horizontal:false,vertical:true)
                 }
@@ -87,7 +87,13 @@ extension View {
 
 struct SessionNotifications: View {
     static let preference = "skyphone.alwaysNotify"
+    private static let testNotificationID = "skyphone-test"
     static var preferred: Bool { UserDefaults.standard.object(forKey:preference) as? Bool ?? true }
+
+    static func canShowBanner(_ settings: UNNotificationSettings) -> Bool {
+        settings.authorizationStatus == .authorized && settings.alertSetting == .enabled && settings.alertStyle != .none
+    }
+
     @AppStorage(Self.preference) private var enabled = true
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
@@ -96,6 +102,7 @@ struct SessionNotifications: View {
     @State private var blocked = false
     @State private var requestID: UUID?
     @State private var message = ""
+    @State private var testNeedsCheck = false
 
     var body: some View {
         List {
@@ -140,8 +147,21 @@ struct SessionNotifications: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id:phase) {
             guard phase == .active else { return }
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            blocked = settings.authorizationStatus != .notDetermined && settings.alertSetting != .enabled
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard !Task.isCancelled else { return }
+            blocked = settings.authorizationStatus != .notDetermined && !Self.canShowBanner(settings)
+            guard testNeedsCheck else { return }
+            let pending = await center.pendingNotificationRequests()
+            guard !Task.isCancelled, !pending.contains(where: { $0.identifier == Self.testNotificationID }) else { return }
+            let delivered = await center.deliveredNotifications()
+            guard !Task.isCancelled, requestID == nil else { return }
+            testNeedsCheck = false
+            if delivered.contains(where: { $0.request.identifier == Self.testNotificationID }) {
+                message = "The test reached Notification Center. If you didn’t see a banner and Focus is on, allow SkyPhone in Settings → Focus → your active Focus → Apps."
+            } else {
+                message = "The test wasn’t found in Notification Center. You can turn off Session notifications to use Live Activity alerts."
+            }
         }
     }
 
@@ -149,6 +169,7 @@ struct SessionNotifications: View {
         let id = UUID()
         requestID = id
         message = ""
+        testNeedsCheck = false
         Task {
             defer { if requestID == id { requestID = nil } }
             let center = UNUserNotificationCenter.current()
@@ -165,18 +186,21 @@ struct SessionNotifications: View {
                 let allowed = try await center.requestAuthorization(options:[.alert,.sound])
                 let settings = await center.notificationSettings()
                 guard requestID == id else { return }
-                blocked = !allowed || settings.alertSetting != .enabled
+                blocked = !allowed || !Self.canShowBanner(settings)
                 guard !blocked else { return }
                 guard test else { enabled = true; return }
                 let content = UNMutableNotificationContent()
+                content.interruptionLevel = .timeSensitive
                 content.title = "SkyPhone"
                 content.body = "Your test notification arrived."
                 content.sound = .default
+                center.removeDeliveredNotifications(withIdentifiers:[Self.testNotificationID])
                 try await center.add(UNNotificationRequest(
-                    identifier:"skyphone-test", content:content,
+                    identifier:Self.testNotificationID, content:content,
                     trigger:UNTimeIntervalNotificationTrigger(timeInterval:5,repeats:false)
                 ))
                 guard requestID == id else { return }
+                testNeedsCheck = true
                 message = "Switch to another app now. The test is scheduled for 5 seconds from now."
             } catch {
                 guard requestID == id else { return }

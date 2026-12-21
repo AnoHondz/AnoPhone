@@ -111,16 +111,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             if next.needsAlert {
                 // Only flag known delivery failures. ActivityKit doesn't report expansion.
                 markUpdateRead()
-                if ReplyPipeline.shouldNotify(next, backgrounded:leftApp, bannersAvailable:bannersAvailable,
-                                              enabled:SessionNotifications.preferred) {
-                    activity.update(.feedback(preview))
-                    islandRequested = false
-                    deliverNotification(next)
-                } else if leftApp {
-                    islandRequested = requestIslandAlert(next)
-                } else {
-                    activity.update(.feedback(preview))
-                }
+                let sendingBanner = ReplyPipeline.shouldNotify(next, backgrounded:leftApp,
+                    bannersAvailable:bannersAvailable, enabled:SessionNotifications.preferred)
+                let expand = ReplyPipeline.shouldExpandActivity(next, backgrounded:leftApp, sendingBanner:sendingBanner)
+                let requested = expand && requestIslandAlert(next, bannerUnavailable:!sendingBanner)
+                islandRequested = requested
+                if !expand { activity.update(.feedback(preview)) }
+                if sendingBanner { deliverNotification(next, islandRequested:requested) }
             } else {
                 activity.update(.feedback(preview))
             }
@@ -152,7 +149,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         permissionTask = Task { [weak self] in
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             guard !Task.isCancelled else { return }
-            self?.bannersAvailable = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+            self?.bannersAvailable = SessionNotifications.canShowBanner(settings)
         }
     }
 
@@ -170,16 +167,16 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     @discardableResult
-    private func requestIslandAlert(_ update: SessionNote) -> Bool {
+    private func requestIslandAlert(_ update: SessionNote, bannerUnavailable: Bool) -> Bool {
         let requested = activity.requestReply(update.preview)
-        if ReplyPipeline.shouldBadge(update, backgrounded:leftApp, activityRequested:requested, bannerUnavailable:true) {
+        if ReplyPipeline.shouldBadge(update, backgrounded:leftApp, activityRequested:requested, bannerUnavailable:bannerUnavailable) {
             unreadUpdate = update
             activity.setMissedUpdate(true)
         }
         return requested
     }
 
-    private func deliverNotification(_ update: SessionNote) {
+    private func deliverNotification(_ update: SessionNote, islandRequested: Bool) {
         let id = alertID
         let previous = notificationTask
         // Serialize additions so a slow older request can't replace the newest reply.
@@ -191,7 +188,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             content.title = SessionActivity.alertTitle(for:update.kind)
             content.body = update.preview.text
             content.sound = .default
-            content.interruptionLevel = .active
+            content.interruptionLevel = .timeSensitive
             let request = UNNotificationRequest(identifier:Self.notificationID, content:content, trigger:nil)
             do {
                 try await center.add(request)
@@ -201,8 +198,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     center.removeDeliveredNotifications(withIdentifiers:[Self.notificationID])
                 }
             } catch {
-                guard self.leftApp, self.alertID == id else { return }
-                self.requestIslandAlert(update)
+                guard self.leftApp, self.alertID == id, !islandRequested else { return }
+                self.requestIslandAlert(update, bannerUnavailable:true)
             }
         }
     }
