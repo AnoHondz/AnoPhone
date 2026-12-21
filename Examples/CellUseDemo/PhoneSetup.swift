@@ -44,6 +44,7 @@ struct PhoneSetup: View {
     @State private var discoveryStatus: DiscoveryStatus = .checking
     @State private var retriedDiscovery = false
     @State private var helpExpanded = false
+    @State private var returningFromNetworkSettings = false
     @State private var needsReplacementCode = false
     @State private var handoff = SetupJourney.Handoff()
     @State private var refreshedCode = false
@@ -104,7 +105,7 @@ struct PhoneSetup: View {
         case .welcome:
             if modeDisabled { "Turn on Developer Mode" }
             else { returning ? "Reconnect your iPhone" : "Give SkyPhone control" }
-        case .reveal: "Turn on Developer Mode"
+        case .reveal: discoveryStatus == .denied ? "Allow Local Network" : "Turn on Developer Mode"
         case .preparingPairing: "Preparing to pair"
         case .starting: "Setting up SkyPhone"
         case .pair: UIDevice.current.userInterfaceIdiom == .pad ? "Pair this iPad" : "Pair this iPhone"
@@ -125,10 +126,10 @@ struct PhoneSetup: View {
             if modeDisabled { return modeDetail }
             return returning ? "SkyPhone will use your saved pairing. Keep your iPhone unlocked and Wi-Fi on." : "SkyPhone needs a local connection to see your screen and tap for you. You choose when to share with OpenAI."
         case .reveal:
-            return modeDetail
+            return discoveryStatus == .denied ? "SkyPhone needs access to find this iPhone." : modeDetail
         case .preparingPairing: return nil
         case .starting: return "Allow the requests from iOS. You may need to enter your iPhone passcode."
-        case .pair: return "Get Settings ready first. Your code can expire quickly once you tap Start pairing."
+        case .pair: return nil
         case .pairing:
             if model.pairingAttempt?.phase == .saving { return "Finishing the connection. Keep this iPhone unlocked." }
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : nil
@@ -143,6 +144,7 @@ struct PhoneSetup: View {
     }
     private var symbol: String {
         switch stage {
+        case .reveal where discoveryStatus == .denied: "network"
         case .welcome, .starting, .reveal: "lock.shield.fill"
         case .pair, .pairing: "gearshape.fill"
         case .ready: "checkmark"
@@ -240,6 +242,10 @@ struct PhoneSetup: View {
         .interactiveDismissDisabled(busy)
         .onChange(of: phase) { _, phase in
             recordHandoff(phase)
+            if phase == .active && returningFromNetworkSettings && stage == .reveal && discoveryStatus == .denied {
+                returningFromNetworkSettings = false
+                retryDiscovery(.discoveryRetry)
+            }
         }
         .onDisappear {
             if !showModeHelp && !tools && !showingFeedback { journey.record(.exited) }
@@ -320,6 +326,12 @@ struct PhoneSetup: View {
                 item("shield","VPN configuration","Tap Allow for local phone control. SkyPhone can replace your current VPN. If you need it for ChatGPT, live sessions may fail. Use a network where ChatGPT works without another VPN. Other internet traffic stays outside SkyPhone.")
                 item("network","Local network","Tap Allow so SkyPhone can find this iPhone.")
             }.card()
+        case .reveal where discoveryStatus == .denied:
+            VStack(alignment:.leading,spacing:16) {
+                item("1.circle.fill","Turn on Local Network","Use the button below to open SkyPhone’s settings.")
+                Divider()
+                item("2.circle.fill","Come back to SkyPhone","We’ll check again when you return.")
+            }.card()
         case .reveal:
             developerModeInstructions
         case .expired:
@@ -350,27 +362,28 @@ struct PhoneSetup: View {
                     }
                 }.card()
             }
-            if stage == .pair || model.pairingCode != nil {
+            if stage == .pair {
+                VStack(alignment:.leading,spacing:16) {
+                    item("1.circle.fill","Get Settings ready","Open Settings → Privacy & Security → Developer Mode, then come back here.")
+                    Divider()
+                    item("2.circle.fill","Start pairing","Remember the six digits. Switch back to Settings and tap “Pair with SkyPhone”.")
+                }.card()
+                Label {
+                    Text("“Enter Passcode” means your usual \(deviceName) unlock passcode.").font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
+                } icon: { Image(systemName:"lock.fill").foregroundStyle(.secondary) }
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,12)
+                primary("Start pairing") { pair() }
+                Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
+                    .font(.subheadline.weight(.medium)).tint(.secondary).frame(minHeight:44)
+            } else if model.pairingCode != nil {
                 VStack(alignment:.leading,spacing:12) {
-                    if stage == .pair {
-                        item("1.circle.fill","Get Settings ready","Open Settings → Privacy & Security → Developer Mode. Leave it on that screen and come back here.")
-                    } else {
-                        item("gearshape.fill","Switch to Settings now","In Developer Mode, tap “Pair with SkyPhone”.")
-                    }
+                    item("gearshape.fill","Switch to Settings now","In Developer Mode, tap “Pair with SkyPhone”.")
                     Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight:44).padding(.leading,38)
                         .accessibilityHint("Tries to make Developer Mode appear in Settings.")
-                    if stage == .pair {
-                        Divider()
-                        item("2.circle.fill","Start pairing here","Remember the six digits, switch straight back to Settings and tap “Pair with SkyPhone” under Other Devices.")
-                        item("3.circle.fill","Check the prompt","“Enter Passcode” asks for your usual \(deviceName) unlock passcode. Use the six digits from \(appName) only for the pairing code. Then come back here.")
-                    }
                 }.card()
-            }
-            if stage == .pair {
-                primary("Start pairing") { pair() }
-            } else if model.pairingCode != nil {
+
                 Button("Restart pairing") {
                     Task { @MainActor in
                         // Recheck at cancellation time. Saving may have started since the tap.
@@ -434,7 +447,6 @@ struct PhoneSetup: View {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal:false,vertical:true)
                         }
-                        if discoveryStatus == .denied { appSettingsButton }
                         Button("Still missing?") {
                             journey.record(.recovery(.macHelp))
                             showModeHelp = true
@@ -497,6 +509,21 @@ struct PhoneSetup: View {
         switch stage {
         case .welcome where modeDisabled:
             primary("Continue") { journey.record(.step(.continued)); continueAfterModeCheck() }
+        case .reveal where discoveryStatus == .denied:
+            primary("Open SkyPhone Settings") {
+                returningFromNetworkSettings = true
+                journey.record(.recovery(.openSettings))
+                UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) { opened in
+                    if !opened { returningFromNetworkSettings = false }
+                }
+            }
+            Menu {
+                Button("Try again") { retryDiscovery(.discoveryRetry) }
+                Button("Developer Mode help") { journey.record(.recovery(.macHelp)); showModeHelp = true }
+                reportButton
+            } label: {
+                Label("Need help?",systemImage:"questionmark.circle").font(.subheadline.weight(.medium)).foregroundStyle(.secondary).frame(minHeight:44)
+            }.tint(.secondary)
         case .reveal:
             primary(needsReplacementCode ? "Get a new code" : "Continue") {
                 journey.record(.step(.continued))
