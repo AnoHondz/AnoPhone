@@ -200,6 +200,15 @@ impl ProbeTouch {
     }
 }
 
+// A competing capture can still own the service when an immediate retry runs.
+// Bound each attempt and back off while the normal missing-frame path gates input.
+fn capture_backoff(failures: u8, failure: PublicFailure) -> Result<Duration, PublicFailure> {
+    if !failure.retryable || failures >= 5 {
+        return Err(failure);
+    }
+    Ok(Duration::from_millis(100 << failures.min(3)))
+}
+
 // Phone Probe: PNG capture and authenticated input share one owned session.
 // The capture future is retained while input is serviced, never restarted by a tap.
 async fn run_png_input_probe(
@@ -238,25 +247,26 @@ async fn run_png_input_probe(
     let mut touch = open_probe_touch(&mut universal_hid, &display).await?;
     let mut input_suspended = true;
     let mut cleanup = InputCleanupState::default();
+    let mut capture_failures = 0;
     let mut next_capture = tokio::time::Instant::now();
     let result = 'probe: loop {
         let capture_at = next_capture;
         let display_id = display.id().map(str::to_owned);
         let capture_enabled = display != ProbeDisplay::Unavailable;
+        let reopen = capture_failures > 0;
         let capture = async {
             tokio::time::sleep_until(capture_at).await;
             if !capture_enabled {
                 return Ok(None);
             }
-            // Reuse the service between frames. Reconnect if iOS closes it.
-            let id = display_id.as_deref();
-            match read_screenshot(&mut screen, id).await {
-                Ok(frame) => Ok(Some(frame)),
-                Err(_) => {
+            let attempt = async {
+                if reopen {
                     screen = open_screenshot_service(readiness, adapter, handshake).await?;
-                    read_screenshot(&mut screen, id).await.map(Some)
                 }
-            }
+                read_screenshot(&mut screen, display_id.as_deref()).await.map(Some)
+            };
+            tokio::time::timeout(Duration::from_secs(2), attempt).await
+                .unwrap_or_else(|_| Err(screenshot_service_connection_failed()))
         };
         tokio::pin!(capture);
         loop {
@@ -310,10 +320,20 @@ async fn run_png_input_probe(
                     next_capture = tokio::time::Instant::now() + Duration::from_millis(65);
                     let display_changed = display != next_display;
                     let frame = match outcome {
-                        Ok(frame) => frame.filter(|(_, dimensions)|
-                            !display_changed && probe_orientation_matches(*dimensions, &previous_orientation, &after)),
-                        Err(_) if display_changed => None,
-                        Err(failure) => break 'probe Err(failure),
+                        Ok(frame) => {
+                            if frame.is_some() { capture_failures = 0; }
+                            frame.filter(|(_, dimensions)|
+                                !display_changed && probe_orientation_matches(*dimensions, &previous_orientation, &after))
+                        }
+                        Err(failure) => {
+                            match capture_backoff(capture_failures, failure) {
+                                Ok(delay) => next_capture = tokio::time::Instant::now() + delay,
+                                Err(failure) => break 'probe Err(failure),
+                            }
+                            capture_failures += 1;
+                            None
+                        }
+
                     };
                     if let Some((screenshot, dimensions)) = frame {
                         if let Err(failure) = publish_probe_screenshot(emitter, screenshot, dimensions, &after) {
@@ -409,6 +429,16 @@ fn png_input_command_allowed(command: &ControlCommand) -> bool {
 #[cfg(test)]
 mod png_input_tests {
     use super::*;
+    #[test]
+    fn capture_retry_is_bounded_and_skips_permanent_failures() {
+        let busy = screenshot_service_connection_failed();
+        for (n, delay) in [100, 200, 400, 800, 800].into_iter().enumerate() {
+            assert_eq!(capture_backoff(n as u8, busy).unwrap(), Duration::from_millis(delay));
+        }
+        assert!(capture_backoff(5, busy).is_err());
+        assert!(capture_backoff(0, PublicFailure { retryable: false, ..busy }).is_err());
+    }
+
     #[test]
     fn single_panel_without_active_requires_lit_primary_display() {
         let mut info: ProbeDisplayInfo = serde_json::from_str(r#"{

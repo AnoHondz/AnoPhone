@@ -6,9 +6,6 @@ import Foundation
     private var state = SkydiveAttributes.ContentState()
     private var dispatch = IslandDispatchState()
     private var sessionActive = false
-    private var landscapeDisplay = false
-    private weak var trackedAudio: SkydiveAudio?
-    private var waveform: Task<Void, Never>?
     private var stateObserver: Task<Void, Never>?
     private var startRetry: Task<Void, Never>?
     private var pending: Task<Void, Never>?
@@ -53,15 +50,6 @@ import Foundation
         }
     }
 
-    func setLandscapeDisplay(_ value: Bool) {
-        guard landscapeDisplay != value else { return }
-        landscapeDisplay = value
-        if value {
-            state.levels = [0, 0, 0, 0, 0]
-            publish()
-        }
-    }
-
     func start() {
         sessionActive = true
         startRetry?.cancel()
@@ -79,9 +67,7 @@ import Foundation
         guard sessionActive else { return }
         if Self.isLive(current) { return }
         detachDeadActivity()
-        if requestActivity(), let audio = trackedAudio {
-            follow(audio)
-        }
+        requestActivity()
     }
 
     @discardableResult
@@ -123,8 +109,6 @@ import Foundation
     private func detachDeadActivity() {
         stateObserver?.cancel()
         stateObserver = nil
-        waveform?.cancel()
-        waveform = nil
         current = nil
         pending?.cancel()
         pending = nil
@@ -138,9 +122,6 @@ import Foundation
                 do { try await Task.sleep(for: .milliseconds(delayMs), clock: .continuous) } catch { return }
                 guard !Task.isCancelled, let self, self.sessionActive, !Self.isLive(self.current) else { return }
                 if self.requestActivity() {
-                    if let audio = self.trackedAudio {
-                        self.follow(audio)
-                    }
                     return
                 }
             }
@@ -154,13 +135,8 @@ import Foundation
         if !phase.sharingActive {
             dispatch.clearAlertState()
             state.issue = nil
-            state.levels = Array(repeating: 0, count: 5)
         } else if wasAlert {
             dispatch.clearAlertState()
-        }
-        if phase == .paused {
-            waveform?.cancel()
-            waveform = nil
         }
         publish()
     }
@@ -172,7 +148,7 @@ import Foundation
         publish()
     }
 
-    // Preempt any in-flight waveform/progress update so the reply alert hits
+    // Preempt any in-flight progress update so the reply alert hits
     // ActivityKit immediately with top relevance and no clobbering follow-up.
     func requestReply(_ note: SessionNote, hidden: Bool = false) -> Bool {
         if !Self.isLive(current) {
@@ -180,8 +156,6 @@ import Foundation
         }
         guard let current, Self.isLive(current) else { return false }
         state.phase = .feedback(note)
-        state.levels = [0, 0, 0, 0, 0]
-        if note.kind == .reply { state.turns += 1 }
         let now = ProcessInfo.processInfo.systemUptime
         let plan = dispatch.enqueueReply(note, hidden: hidden, now: now)
         if plan.preemptNonAlert {
@@ -192,35 +166,6 @@ import Foundation
             startPublishLoop(for: current, generation: plan.generation, urgent: true)
         }
         return true
-    }
-
-    func follow(_ audio: SkydiveAudio) {
-        trackedAudio = audio
-        waveform?.cancel()
-        guard Self.isLive(current) else { return }
-        waveform = Task { [weak self, weak audio] in
-            var meter = VoiceMeter()
-            var envelope = IslandEnvelope()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(40), tolerance: .milliseconds(5), clock: .continuous) } catch { return }
-                guard !Task.isCancelled, let self, let audio, Self.isLive(self.current) else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                guard !self.landscapeDisplay, self.dispatch.canPublishWaveform(
-                    now: now,
-                    feedback: self.state.feedbackNote,
-                    sharingActive: self.state.sharingActive
-                ) else {
-                    if !self.state.sharingActive || self.state.feedbackNote?.needsAlert == true {
-                        envelope = IslandEnvelope()
-                    }
-                    continue
-                }
-                guard let next = envelope.update(meter.sample(audio.waveformSnapshot)),
-                      next != self.state.levels else { continue }
-                self.state.levels = next
-                self.publish()
-            }
-        }
     }
 
     private func publish() {
@@ -246,7 +191,6 @@ import Foundation
                 if let nextReply {
                     var replyState = self.state
                     replyState.phase = .feedback(nextReply.note)
-                    replyState.levels = [0, 0, 0, 0, 0]
                     if self.dispatch.pendingReply == nil {
                         self.state = replyState
                     }
@@ -282,13 +226,10 @@ import Foundation
 
     func end(issue: ControlIssue? = nil) {
         sessionActive = false
-        trackedAudio = nil
         startRetry?.cancel()
         startRetry = nil
         stateObserver?.cancel()
         stateObserver = nil
-        waveform?.cancel()
-        waveform = nil
         let wasAlert = dispatch.pendingIsAlert
         dispatch.resetSession()
         guard let current else {
