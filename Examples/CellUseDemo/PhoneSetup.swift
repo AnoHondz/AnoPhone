@@ -101,7 +101,7 @@ struct PhoneSetup: View {
         case .choose: "Which iPhone is this?"
         case .finding: preparingImage ? "Preparing your iPhone" : "Checking your iPhone"
         case .ready: "You’re all set"
-        case .failed: missingImage == nil ? "Let’s try again" : (preparationStep == nil ? "Developer image needed" : "Preparation stopped")
+        case .failed: missingImage == nil ? "Let’s try again" : (preparationStep == nil ? "Prepare phone control" : "Preparation stopped")
         }
     }
     private var modeDetail: String { "\(appName) needs this to control your \(deviceName)." }
@@ -780,7 +780,7 @@ struct PhoneSetup: View {
         }
         if model.hasSession || model.connecting { await model.stop() }
         guard !Task.isCancelled else { return }
-        let disclosure = "SkyPhone downloads Apple’s developer image (21 MB) from GitHub or jsDelivr, verifies it, and sends device identifiers to Apple for signing."
+        let disclosure = "SkyPhone downloads Apple’s developer image (21 MB) from GitHub or jsDelivr, verifies it, and sends device identifiers to Apple for signing. If an old image is registered but no longer mounted, SkyPhone replaces it."
         // Discovery precedes connect(), which resets lastFailure. An earlier
         // attempt's transport error cannot explain this discovery timeout.
         if phoneCheck == .discovery {
@@ -791,18 +791,21 @@ struct PhoneSetup: View {
             return
         }
         if let step = preparationStep,
-           failure == .developerImageUnavailable || failure == .developerImageIncompatible ||
+           offersPhonePreparation(failure) ||
            failure == .connectionLost || failure == .deviceOffline || failure == nil {
             missingImage = selected
             journey.record(.blocked(step.diagnosticFailure))
             fail(step.activity + "\n" + step.recovery + "\n\n" + disclosure)
             return
         }
-        if failure == .developerImageUnavailable {
+        if offersPhonePreparation(failure) {
             if justPaired { model.pairingFailed(.developerImage) }
-            journey.record(.blocked(.imageRequired))
+            journey.record(.blocked(failure == .developerImageIncompatible ? .imageIncompatible : .imageRequired))
             missingImage = selected
-            fail("Prepare “" + selected.name + "” for screen and touch control. " + disclosure + " You can also use Xcode on a Mac.")
+            let reason = failure == .developerImageIncompatible
+                ? "SkyPhone couldn’t start screen and touch control. Tap Prepare iPhone to check for an existing image first."
+                : "Prepare “" + selected.name + "” for screen and touch control."
+            fail(reason + " " + disclosure)
             return
         }
         if justPaired { model.pairingFailed(.connectionFailed) }
@@ -844,7 +847,7 @@ struct PhoneSetup: View {
         case .secureConnectionFailed where phoneCheck == .firstFrame && connectionSource == .saved:
             fail("SkyPhone found your paired iPhone but couldn’t open a secure screen connection. Keep it unlocked with Wi-Fi on and tap Try again.")
         case .developerImageUnavailable,.developerImageIncompatible:
-            fail("Reconnect your iPhone to Xcode on your Mac once to prepare it for control, then try again.")
+            fail("Your pairing is saved. Reopen Phone control and tap Reconnect to check this iPhone’s developer image.")
         case .needsPairing,.pairingTimedOut,.pairingRejected,.incorrectPairingCode,.corruptPairingRecord,.peerAuthenticationFailed:
             fail("Start pairing again. Select SkyPhone in Developer Mode and enter the latest code.",pair:true)
         case .decoderFailed,.mediaStalled: fail("Hold this iPhone upright, unlock it and try again.")

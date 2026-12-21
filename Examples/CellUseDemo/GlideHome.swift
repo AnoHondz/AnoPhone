@@ -218,7 +218,7 @@ struct GlideHome: View {
                     switch model.lastFailure {
                     case .needsPairing, .corruptPairingRecord, .peerAuthenticationFailed:
                         problem = "SkyPhone couldn’t verify your pairing. Open Settings, then Phone control to pair again."
-                    case .developerImageUnavailable:
+                    case .developerImageUnavailable, .developerImageIncompatible:
                         problem = "Open Settings → Phone control → Reconnect → Prepare iPhone to install the developer image."
                     case .developerModeDisabled: problem = "Turn on Developer Mode in Settings under Privacy & Security."
                     case .secureConnectionFailed: problem = "SkyPhone couldn’t open a secure connection. Keep your iPhone unlocked with Wi-Fi on and tap Start to retry."

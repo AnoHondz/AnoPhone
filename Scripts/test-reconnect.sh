@@ -11,7 +11,7 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Compile the production coordinator against a deterministic phone and tunnel.
-grep -A1 'case .developerImageUnavailable:' Examples/CellUseDemo/GlideHome.swift | grep -qF 'Settings → Phone control → Reconnect → Prepare iPhone'
+grep -A1 'case .developerImageUnavailable, .developerImageIncompatible:' Examples/CellUseDemo/GlideHome.swift | grep -qF 'Settings → Phone control → Reconnect → Prepare iPhone'
 sed -e '/func waitForPhone/,$s/Task.sleep(for: min(.*$/ContinuousClock.poll()/' -e '/^import DeviceHub/d' -e '/^import NetworkExtension/d' -e 's/UserDefaults.standard/MockDefaults.shared/g' Examples/CellUseDemo/GlideReconnect.swift > "$tmp/reconnect.swift"
 cat > "$tmp/test.swift" <<'SWIFT'
 import Foundation
@@ -156,8 +156,14 @@ struct Frame {
         if !fail { hasSession = true; latestFrame = Frame(metadata: .init(orientation: frameOrientation)) }
     }
 }
+enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible, developerModeDisabled, peerAuthenticationFailed }
 @main struct Test {
     @MainActor static func main() async throws {
+        precondition(offersPhonePreparation(.developerImageUnavailable))
+        precondition(offersPhonePreparation(.developerImageIncompatible))
+        precondition(!offersPhonePreparation(.developerModeDisabled))
+        precondition(!offersPhonePreparation(.peerAuthenticationFailed))
+        precondition(!offersPhonePreparation(nil))
         let stalled = ProbeModel()
         stalled.discoveryActive = true
         stalled.devices[0].reachability = .unavailable

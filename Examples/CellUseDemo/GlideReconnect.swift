@@ -88,6 +88,12 @@ struct PhoneCheckTiming {
     }
 }
 
+// A service missing from the first snapshot can appear after preparation.
+// This only selects the consent screen. It never arms an installation.
+func offersPhonePreparation(_ failure: DeviceHubError?) -> Bool {
+    failure == .developerImageUnavailable || failure == .developerImageIncompatible
+}
+
 // These values match phone_ddi::Stage. Only the phase crosses the bridge.
 enum PreparationStep: UInt8 {
     case connecting = 0, checking, download, verify, identifiers, signing, transfer, confirm, controls
