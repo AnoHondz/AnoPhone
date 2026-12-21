@@ -8,7 +8,73 @@ enum GlideReconnectError: Error {
     case tunnel, unavailable, choose, pairing, network, busy
 }
 
+enum PhoneCheck: String {
+    case discovery = "Finding your paired iPhone"
+    case connection = "Connecting to your paired iPhone"
+    case firstFrame = "Waiting for the first screen image"
+    case freshFrame = "Waiting for a fresh screen image"
+    case touch = "Waiting for touch controls"
+    case controls = "Checking screen layout and controls"
+
+    var recovery: String {
+        switch self {
+        case .discovery, .connection:
+            "Keep Wi-Fi on, check Local Network access in Settings and make sure SkyPhone’s VPN is connected."
+        case .firstFrame, .freshFrame:
+            "Unlock your iPhone and keep SkyPhone open. If the screen still doesn’t update, restart your iPhone."
+        case .touch, .controls:
+            "Unlock your iPhone and check that Developer Mode is on. If controls still don’t respond, restart your iPhone."
+        }
+    }
+}
+
+// These values match phone_ddi::Stage. Only the phase crosses the bridge.
+enum PreparationStep: UInt8 {
+    case connecting = 0, checking, download, verify, identifiers, signing, transfer, confirm, controls
+
+    var activity: String {
+        switch self {
+        case .connecting: "Connecting to your iPhone"
+        case .checking: "Checking the developer image"
+        case .download: "Downloading the developer image"
+        case .verify: "Verifying the download"
+        case .identifiers: "Reading device information"
+        case .signing: "Requesting Apple’s signature"
+        case .transfer: "Installing the signed image"
+        case .confirm: "Confirming installation"
+        case .controls: "Checking screen and touch controls"
+        }
+    }
+
+    var recovery: String {
+        switch self {
+        case .connecting:
+            "Keep Wi-Fi on and this iPhone unlocked. Allow Local Network access for SkyPhone in Settings, then retry."
+        case .checking, .identifiers:
+            "Keep this iPhone unlocked with Wi-Fi on. Check that Developer Mode is still on, then retry."
+        case .download:
+            "SkyPhone couldn’t download all the files. Try another Wi-Fi network or a hotspot."
+        case .verify:
+            "SkyPhone couldn’t verify the files and stopped before installation. Try another network or check for a SkyPhone update."
+        case .signing:
+            "SkyPhone couldn’t get a signature from Apple. Try another network or retry later."
+        case .transfer, .confirm:
+            "Keep this iPhone unlocked and SkyPhone open. Retry to check whether the image installed before downloading again."
+        case .controls:
+            "Keep this iPhone unlocked and retry. If controls still don’t respond, restart your iPhone and try again."
+        }
+    }
+}
+
 @MainActor extension ProbeModel {
+    var pendingPhoneCheck: PhoneCheck? {
+        guard hasSession else { return .connection }
+        guard let frame = latestFrame else { return .firstFrame }
+        guard (0...1.5).contains(-frame.metadata.receivedAt.timeIntervalSinceNow) else { return .freshFrame }
+        guard inputReady else { return .touch }
+        return phoneReady ? nil : .controls
+    }
+
     var readyToStream: Bool {
         guard phoneReady, let frame = latestFrame else { return false }
         return (0...1.5).contains(-frame.metadata.receivedAt.timeIntervalSinceNow)
@@ -58,19 +124,46 @@ enum GlideReconnectError: Error {
         }
     }
 
-    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false) async throws {
+    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false,
+                      check: (PhoneCheck) -> Void = { _ in },
+                      progress: (PreparationStep) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
         var token: UInt64 = 0
         if preparingImage {
             token = selected.id.rawValue.withCString { skyphone_prepare_ddi($0) }
             guard token != 0 else { throw GlideReconnectError.busy }
+            progress(.connecting)
             startDiscovery()
         }
-        defer { if token != 0 { skyphone_finish_ddi(token) } }
-        var deadline = ContinuousClock.now.advanced(by: .seconds(25))
+        var lastCheck: PhoneCheck?
+        func report(_ stage: PhoneCheck?) {
+            guard let stage, stage != lastCheck else { return }
+            lastCheck = stage
+            check(stage)
+        }
+        report(.discovery)
         var requested = false
+        var previous: PreparationStep?
+        func updateProgress() {
+            guard requested, token != 0, let step = PreparationStep(rawValue: skyphone_ddi_stage(token)),
+                  step != previous else { return }
+            previous = step
+            progress(step)
+        }
+        defer {
+            if token != 0 {
+                // A failure may arrive between polls. Read it before releasing ownership.
+                if !Task.isCancelled { updateProgress() }
+                skyphone_finish_ddi(token)
+            }
+        }
+        var deadline = ContinuousClock.now.advanced(by: .seconds(25))
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
+            if requested {
+                updateProgress()
+                if !preparingImage || hasSession { report(pendingPhoneCheck) }
+            }
             if requested && readyToStream {
                 UserDefaults.standard.set(selected.id.rawValue,forKey:"glide.lastPhone")
                 UserDefaults.standard.set(true,forKey:"glide.connectedOnce")
@@ -79,6 +172,7 @@ enum GlideReconnectError: Error {
             if !requested, !backgrounded, canStart, discoveryActive,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
                 if preparingImage && !skyphone_arm_ddi(token) { throw GlideReconnectError.busy }
+                report(.connection)
                 connect(to:target)
                 requested = true
                 if preparingImage {

@@ -52,6 +52,12 @@ final class DiscoveryTests: XCTestCase {
         let retryPath = NSPredicate(format: "label CONTAINS %@", "Reopen Settings → Privacy & Security → Developer Mode")
         XCTAssertTrue(app.staticTexts.matching(retryPath).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Try using a Mac"].exists)
+        tap("Report setup issue")
+        let send = app.buttons["Send setup report"]
+        XCTAssertTrue(send.waitForExistence(timeout:5))
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "discoveryRetry")).firstMatch.exists)
+        app.navigationBars["Review setup report"].buttons["Close"].tap()
         tap("Still missing?")
         XCTAssertTrue(app.staticTexts["Try using a Mac"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Start pairing in Xcode"].exists)

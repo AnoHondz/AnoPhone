@@ -1,11 +1,24 @@
 import Foundation
 import Mixpanel
+import PhoneProbeCore
 
 @MainActor
 enum SkyPhoneAnalytics {
     enum Event: String {
+        case pairingProgress = "Pairing Progress"
+        case pairingFailed = "Pairing Failed"
+        case afterPairing = "Post Pairing Blocked"
         case appOpened = "App Opened"
-        case setupCompleted = "Phone Setup Completed"
+        case onboarding = "Onboarding Started"
+        case signInPrompt = "Sign In Prompt Viewed"
+        case login = "Sign In Started"
+        case signedIn = "Sign In Completed"
+        case share = "Sharing Prompt Viewed"
+        case consent = "Sharing Accepted"
+        case start = "Session Start Requested"
+        case microphone = "Microphone Permission Requested"
+        case allowed = "Microphone Allowed"
+        case blocked = "Setup Blocked"
         case sessionStarted = "Live Session Started"
         case sessionConnected = "Live Session Connected"
         case firstPhoneAction = "First Phone Action Accepted"
@@ -33,18 +46,68 @@ enum SkyPhoneAnalytics {
             servers[region] != nil
     }
 
+    // Keep measuring the first session across launches, without enrolling upgrades
+    // that had already finished setup before this instrumentation shipped.
+    private static let pendingKey = "skyphone.onboardingPending"
+
     static func recordAppOpened() {
         guard isConfigured, !recordedOpen else { return }
         recordedOpen = true
         send(.appOpened, flush: true)
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey:"glide.connectedOnce"), defaults.object(forKey:pendingKey) == nil {
+            defaults.set(true, forKey:pendingKey)
+            send(.onboarding, flush:true)
+        }
+    }
+
+    enum Gate: String {
+        case signInCancelled, signInFailed, accessDenied, sharingCancelled, microphoneDenied
+        case restoreFailed, restoreCancelled, screenUnavailable
+    }
+
+    static func gate(_ event: Event, reason: Gate? = nil, codeLogin: Bool? = nil) {
+        guard isConfigured, UserDefaults.standard.bool(forKey:pendingKey) else { return }
+        var properties: Properties = [:]
+        if let reason { properties["setup_reason"] = reason.rawValue }
+        if let codeLogin { properties["sign_in_method"] = codeLogin ? "code" : "browser" }
+        send(event, properties:properties, flush:reason != nil)
+    }
+
+    static func setup(_ signal: SetupJourney.Signal, step: SetupJourney.Step, attempt: Int, elapsed: TimeInterval) {
+        var properties: Properties = [
+            "setup_step": step.rawValue, "pairing_attempt": attempt, "elapsed_seconds": elapsed
+        ]
+        if let reason = signal.reason { properties["setup_reason"] = reason }
+        let flush: Bool = switch signal {
+        case .step(.entered), .step(.code), .step(.saved), .step(.ready), .blocked, .exited, .background: true
+        default: false
+        }
+        send(name:signal.name, properties:properties, flush:flush)
     }
 
     static func track(_ event: Event) {
         send(event)
     }
 
+    static func trackPairing(_ attempt: PairingAttempt, backgrounded: Bool) {
+        var properties: Properties = [
+            "phase": attempt.phase.rawValue,
+            "elapsed_seconds": attempt.elapsed(),
+            "backgrounded": backgrounded
+        ]
+        if let failure = attempt.failure { properties["reason"] = failure.rawValue }
+        // A saved pairing remains a success even when the subsequent connection fails.
+        let event: Event = attempt.failure == nil ? .pairingProgress :
+            (attempt.phase == .saved ? .afterPairing : .pairingFailed)
+        send(event, properties:properties, flush:attempt.failure != nil)
+    }
+
     static func trackSessionMilestone(_ event: Event, elapsed: TimeInterval) {
         send(event, properties: ["elapsed_seconds": elapsed])
+        if event == .firstPhoneAction && isConfigured {
+            UserDefaults.standard.set(false, forKey:pendingKey)
+        }
     }
 
     static func endSession(_ end: GlideReport.End, connected: Bool, firstActionAccepted: Bool, duration: TimeInterval) {
@@ -57,6 +120,10 @@ enum SkyPhoneAnalytics {
     }
 
     private static func send(_ event: Event, properties: Properties = [:], flush: Bool = false) {
+        send(name:event.rawValue, properties:properties, flush:flush)
+    }
+
+    private static func send(name: String, properties: Properties, flush: Bool) {
         guard isConfigured, let server = servers[region] else { return }
         let instance: MixpanelInstance
         if let client {
@@ -74,7 +141,7 @@ enum SkyPhoneAnalytics {
         }
         var eventProperties = properties
         eventProperties["runtime"] = runtime
-        instance.track(event: event.rawValue, properties: eventProperties)
+        instance.track(event: name, properties: eventProperties)
         if flush { instance.flush() }
     }
 }

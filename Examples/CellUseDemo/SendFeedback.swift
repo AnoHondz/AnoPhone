@@ -2,6 +2,9 @@ import SwiftUI
 
 struct SendFeedback: View {
     let endpoint: URL
+    let pairingSummary: String?
+    var diagnostics = false
+    @State private var includePairing = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var message = ""
@@ -19,12 +22,34 @@ struct SendFeedback: View {
     private var trimmedMessage: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var report: String {
+        guard (diagnostics || includePairing), let pairingSummary else { return trimmedMessage }
+        if trimmedMessage.isEmpty { return pairingSummary }
+        return trimmedMessage + "\n\n" + pairingSummary
+    }
+
     var body: some View {
         Form {
-            Section("Feedback") {
+            if diagnostics, let pairingSummary {
+                Section {
+                    Text(pairingSummary).font(.footnote)
+                } header: {
+                    Text("Setup details to send")
+                } footer: {
+                    Text("Includes setup timing and device software details. No codes or screen content. Leave out passcodes and pairing codes.")
+                }
+            }
+            Section(diagnostics ? "Additional feedback (optional)" : "Feedback") {
                 TextEditor(text: $message)
                     .frame(minHeight: 120)
                     .accessibilityLabel("Feedback")
+            }
+            if !diagnostics, let pairingSummary {
+                Section {
+                    Toggle("Include setup details", isOn: $includePairing)
+                } footer: {
+                    Text(pairingSummary)
+                }
             }
             Section {
                 TextField("Email for a reply (optional)", text: $email)
@@ -43,10 +68,10 @@ struct SendFeedback: View {
                     if sending {
                         ProgressView("Sending…")
                     } else {
-                        Text("Send Feedback")
+                        Text(diagnostics ? "Send setup report" : "Send Feedback")
                     }
                 }
-                .disabled(trimmedMessage.isEmpty)
+                .disabled(report.isEmpty)
                 if let error {
                     Text(error).foregroundStyle(.secondary)
                 }
@@ -54,8 +79,9 @@ struct SendFeedback: View {
         }
         .disabled(sending)
         .navigationBarBackButtonHidden(sending)
-        .navigationTitle("Send Feedback")
+        .navigationTitle(diagnostics ? "Review setup report" : "Send Feedback")
         .onChange(of: message) { submissionID = UUID() }
+        .onChange(of: includePairing) { submissionID = UUID() }
         .onChange(of: email) { submissionID = UUID() }
         .alert("Feedback sent", isPresented: $sent) {
             Button("Done") { dismiss() }
@@ -65,13 +91,13 @@ struct SendFeedback: View {
     private func submit() async {
         defer { sending = false }
         error = nil
-        guard trimmedMessage.utf16.count <= 4000 else {
+        guard report.utf16.count <= 4000 else {
             error = "Keep your feedback under 4,000 characters."
             return
         }
         let payload = Submission(
             id: submissionID.uuidString,
-            message: trimmedMessage,
+            message: report,
             email: trimmedEmail,
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""

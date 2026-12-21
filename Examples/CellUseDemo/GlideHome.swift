@@ -117,16 +117,17 @@ struct GlideHome: View {
     }
 
     private func beginSharing() {
-        if !account.signedIn { usingCode = false; authorize = true }
-        else if account.skydiveAccessDenied { confirmAccountSwitch = true }
+        if !account.signedIn { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = false; authorize = true }
+        else if account.skydiveAccessDenied { SkyPhoneAnalytics.gate(.blocked, reason:.accessDenied); confirmAccountSwitch = true }
         else if !canStart { setup = true }
         else if shareConsent { startSession() }
-        else { share = true }
+        else { SkyPhoneAnalytics.gate(.share); share = true }
     }
 
     private func startSession() {
         guard reconnect == nil, !live.active, account.signedIn, !account.skydiveAccessDenied else { return }
         problem = ""
+        SkyPhoneAnalytics.gate(.start)
         let tap = ProcessInfo.processInfo.systemUptime
         reconnect = Task { @MainActor in
             defer { reconnect = nil }
@@ -144,6 +145,7 @@ struct GlideHome: View {
                 live.start(model,account,meter:meter,tappedAt:tap)
             } catch {
                 guard !Task.isCancelled else { return }
+                SkyPhoneAnalytics.gate(.blocked, reason:.restoreFailed)
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
                 case .tunnel: problem = "SkyPhone couldn’t start its local VPN. Check for another active VPN and try again."
@@ -318,7 +320,7 @@ struct GlideHome: View {
                     sessionControls
                 } else {
                     Button {
-                        if let reconnect { reconnect.cancel() }
+                        if let reconnect { SkyPhoneAnalytics.gate(.blocked, reason:.restoreCancelled); reconnect.cancel() }
                         else if account.busy { login?.cancel() }
                         else { beginSharing() }
                     } label: {
@@ -343,7 +345,7 @@ struct GlideHome: View {
                     }.buttonStyle(.plain).frame(maxWidth:380)
                 }
                 if !live.active && !account.busy && !account.signedIn {
-                    Button("Sign in with a code instead") { usingCode = true; authorize = true }
+                    Button("Sign in with a code instead") { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = true; authorize = true }
                         .font(.subheadline).padding(.top,16)
                 }
                 if live.streaming {
@@ -430,14 +432,18 @@ struct GlideHome: View {
                 problem = ""
                 login = Task {
                     copied = false
+                    SkyPhoneAnalytics.gate(.login, codeLogin:usingCode)
                     do {
                         if usingCode { try await account.login() }
                         else { try await account.browserLogin() }
+                        SkyPhoneAnalytics.gate(.signedIn, codeLogin:usingCode)
+                    } catch {
+                        SkyPhoneAnalytics.gate(.blocked, reason:Task.isCancelled ? .signInCancelled : .signInFailed, codeLogin:usingCode)
+                        if !Task.isCancelled { problem = error.localizedDescription }
                     }
-                    catch { if !Task.isCancelled { problem = error.localizedDescription } }
                 }
             }
-            Button("Cancel",role:.cancel) {}
+            Button("Cancel",role:.cancel) { SkyPhoneAnalytics.gate(.blocked, reason:.signInCancelled) }
         } message: {
             Text("Sign in on OpenAI’s page. You may see Codex access. This client is unofficial and saves your sign-in in this iPhone’s Keychain until you sign out. Your screen and microphone stay off during sign-in.")
         }
@@ -456,8 +462,8 @@ struct GlideHome: View {
             Text("Sign out of this account, then connect one with SkyPhone access.")
         }
         .alert("Share screen and microphone?",isPresented:$share) {
-            Button("Start listening") { shareConsent = true; startSession() }
-            Button("Cancel",role:.cancel) {}
+            Button("Start listening") { SkyPhoneAnalytics.gate(.consent); shareConsent = true; startSession() }
+            Button("Cancel",role:.cancel) { SkyPhoneAnalytics.gate(.blocked, reason:.sharingCancelled) }
         } message: {
             Text("When you tap Start or run the Start SkyPhone shortcut, your screen and microphone, including visible notifications, will stream to OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
         }
@@ -475,7 +481,11 @@ struct GlideHome: View {
                 live.background(true)
             }
             if phase == .active { account.restoreIfNeeded() }
-            model.sceneChanged(isBackground:phase == .background, streamingAudio:live.streaming)
+            if phase == .inactive && model.pairing {
+                model.prepareForSettings()
+            } else {
+                model.sceneChanged(isBackground:phase == .background, streamingAudio:live.streaming)
+            }
             if phase == .active { handleShortcut() }
         }
     }
@@ -628,7 +638,7 @@ private struct SkydiveSettings: View {
                 if let endpoint = SendFeedback.endpoint {
                     Section {
                         NavigationLink {
-                            SendFeedback(endpoint: endpoint)
+                            SendFeedback(endpoint: endpoint, pairingSummary: model.pairingSummary)
                         } label: {
                             settingLabel("Send Feedback", icon: "bubble.left.fill", color: .indigo)
                         }

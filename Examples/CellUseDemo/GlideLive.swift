@@ -544,6 +544,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double) {
         guard !active, model.readyToStream, let session = model.session,
               let geometry = model.latestFrame?.glideGeometry else {
+            SkyPhoneAnalytics.gate(.blocked, reason:.screenUnavailable)
             message = "SkyPhone couldn’t read your screen."; return
         }
         prepareNotifications(requestPermission:true)
@@ -580,9 +581,19 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         }
         run = Task {
             do {
-                guard await AVAudioApplication.requestRecordPermission() else { throw GlideError("Allow microphone access in Settings.") }
+                SkyPhoneAnalytics.gate(.microphone)
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    SkyPhoneAnalytics.gate(.blocked, reason:.microphoneDenied)
+                    throw GlideError("Allow microphone access in Settings.")
+                }
+                SkyPhoneAnalytics.gate(.allowed)
                 try Task.checkCancellation()
                 try await connect(model,account)
+            } catch let error as URLError where [.timedOut, .cannotFindHost, .cannotConnectToHost,
+                                                   .dnsLookupFailed, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
+                if generation == id {
+                    stop("Couldn’t reach ChatGPT. Check your internet connection. SkyPhone’s local VPN can replace another VPN. Try a network where ChatGPT works without one.", failure)
+                }
             } catch { if generation == id { stop(error.localizedDescription, failure) } }
         }
     }
