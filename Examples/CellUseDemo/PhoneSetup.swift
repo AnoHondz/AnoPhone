@@ -12,6 +12,8 @@ struct PhoneSetup: View {
     @AppStorage("glide.connectedOnce") private var returning = false
     @State private var stage: Stage = .welcome
     @State private var work: Task<Void,Never>?
+    @State private var missingImage: DeviceSummary?
+    @State private var preparingImage = false
     @State private var issue = ""
     @State private var showPairingSteps = false
     @State private var openSettings = false
@@ -40,9 +42,9 @@ struct PhoneSetup: View {
         case .pair: "Pair this iPhone"
         case .pairing: model.pairingCode != nil ? "Your pairing code" : "Preparing your code"
         case .choose: "Which iPhone is this?"
-        case .finding: "Checking your iPhone"
+        case .finding: preparingImage ? "Preparing your iPhone" : "Checking your iPhone"
         case .ready: "You’re all set"
-        case .failed: "Let’s try again"
+        case .failed: missingImage == nil ? "Let’s try again" : "Developer image needed"
         }
     }
     private var detail: String {
@@ -55,7 +57,7 @@ struct PhoneSetup: View {
         case .pairing:
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : "Remember these digits before you switch to Settings. Only enter them on this iPhone."
         case .choose: return "Choose only the iPhone you’re holding."
-        case .finding: return "Keep Wi-Fi on. Skydive is checking the screen and touch controls."
+        case .finding: return preparingImage ? "Keep this screen open and your iPhone unlocked while Skydive downloads and verifies the image, then checks screen and touch controls." : "Keep Wi-Fi on. Skydive is checking the screen and touch controls."
         case .ready: return "Your iPhone is connected. Screen sharing with OpenAI starts only when you start a live session."
         case .failed: return issue
         }
@@ -227,9 +229,16 @@ struct PhoneSetup: View {
             Button("Show Developer Mode") { reveal() }
         case .ready: primary("Done") { dismiss() }
         case .failed:
-            if openSettings { Button("Open Skydive settings") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) } }
-            if discoveryFailed { Button("Retry discovery") { reveal() } }
-            primary(discoveryFailed ? "Continue setup" : retryPair ? "Pair again" : "Try again") { begin(forcePair:retryPair) }
+            if let phone = missingImage {
+                primary("Prepare iPhone") {
+                    work = Task { await find(phone, prepareImage:true) }
+                }
+                Button("I used Xcode · Check again") { begin() }
+            } else {
+                if openSettings { Button("Open Skydive settings") { UIApplication.shared.open(URL(string:UIApplication.openSettingsURLString)!) } }
+                if discoveryFailed { Button("Retry discovery") { reveal() } }
+                primary(discoveryFailed ? "Continue setup" : retryPair ? "Pair again" : "Try again") { begin(forcePair:retryPair) }
+            }
         default: EmptyView()
         }
     }
@@ -303,6 +312,7 @@ struct PhoneSetup: View {
     }
 
     private func begin(forcePair:Bool = false) {
+        missingImage = nil
         stage = .starting
         discoveryFailed = false
         openSettings = false
@@ -351,22 +361,38 @@ struct PhoneSetup: View {
         }
     }
 
-    private func find(_ selected: DeviceSummary) async {
+    private func find(_ selected: DeviceSummary, prepareImage: Bool = false) async {
+        missingImage = nil
+        preparingImage = prepareImage
+        defer {
+            preparingImage = false
+        }
         stage = .finding
         while model.backgrounded {
             do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
         }
         do {
-            try await model.waitForPhone(selected)
+            try Task.checkCancellation()
+            try await model.waitForPhone(selected, preparingImage:prepareImage)
             if !returning { SkyPhoneAnalytics.track(.setupCompleted) }
             returning = true
             stage = .ready
+            return
+        } catch GlideReconnectError.busy {
+            // The active preparation owns its connection and consent.
+            fail("Phone control is busy. Wait for preparation to finish and try again.")
             return
         } catch {
             guard !Task.isCancelled else { return }
         }
         if model.hasSession || model.connecting { await model.stop() }
         guard !Task.isCancelled else { return }
+        if case .developerImageUnavailable = model.lastFailure {
+            missingImage = selected
+            let prefix = prepareImage ? "Preparation failed. Check your internet connection and try again. " : ""
+            fail(prefix + "Prepare “" + selected.name + "” for screen and touch control. Skydive downloads Apple’s developer image (21 MB) from a GitHub mirror, verifies it, and sends device identifiers to Apple for signing. You can also connect to Xcode on a Mac.")
+            return
+        }
         explain("Skydive couldn’t reach this iPhone. Keep Wi-Fi on, unlock your phone and check Local Network in Skydive’s settings.",settings:true)
     }
 
