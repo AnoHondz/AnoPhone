@@ -27,6 +27,10 @@ struct SessionNote: Codable, Hashable, Sendable {
         return result + "…"
     }
 
+    // Processing text changes several times during a command. Keep it in-app
+    // so the system does not animate the compact activity for every step.
+    var showsInLiveActivity: Bool { kind != .progress }
+
     var needsAlert: Bool {
         kind == .reply || kind == .help
     }

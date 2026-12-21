@@ -95,7 +95,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             lastServerReplyAt = start
         }
         var islandRequested: Bool?
-        if let next {
+        if let next, next.showsInLiveActivity {
             let hidePreview = UserDefaults.standard.bool(forKey:"replies.private")
             let preview = next.islandPreview(hidden:hidePreview)
             if next.needsAlert {
@@ -107,7 +107,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             } else {
                 activity.update(.feedback(preview))
             }
-        } else {
+        } else if next == nil {
             activity.update(audioReady ? .sharing : .ready)
         }
         diagnostics.record(.feedback,.processed,since:start,arrival:arrival,

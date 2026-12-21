@@ -235,6 +235,7 @@ for kind in [SessionNote.Kind.done,.help,.reply,.progress] {
     let note = SessionNote(kind,"Example")!
     let alerts = kind == .reply || kind == .help
     precondition(note.needsAlert == alerts)
+    precondition(note.showsInLiveActivity == (kind != .progress))
     precondition(note.islandPreview(hidden:false).text == "Example")
     precondition(note.islandPreview(hidden:true).text == (alerts ? "Message" : "Example"))
 }
