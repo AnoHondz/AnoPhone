@@ -317,18 +317,22 @@ struct PhoneSetup: View {
         case .pair, .pairing:
             if let code = model.pairingCode, stage == .pairing {
                 VStack(spacing:8) {
+                    item("lock.fill","If you see “Enter Passcode”","Use the passcode that unlocks this \(deviceName). Never enter the pairing code there.")
+                    Divider()
+                    Text("Only when asked for a pairing code")
+                        .font(.headline).multilineTextAlignment(.center)
                     Text(verbatim:code)
                         .font(.system(size:40,weight:.bold,design:.monospaced))
                         .tracking(4).minimumScaleFactor(0.65).lineLimit(1)
                         .foregroundStyle(.blue)
                     if model.pairingAttempt?.phase == .peerConnected {
-                        Text("Settings connected. Finish entering this code in Settings if prompted.")
+                        Text("Settings connected. Return here when pairing is complete.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else if handoff.offerHelp && waitingForPeer {
                         Text("Still waiting for Settings. Reopen Developer Mode and tap “Pair with SkyPhone”. If SkyPhone isn’t listed, restart pairing below for a new code.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else if refreshedCode {
-                        Text("In Settings, select “Pair with SkyPhone” again and enter the new code.")
+                        Text("In Settings, select “Pair with SkyPhone” again.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }.card()

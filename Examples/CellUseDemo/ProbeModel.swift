@@ -1173,8 +1173,9 @@ final class ProbeModel {
         guard notificationsAvailable else { return }
         let content = UNMutableNotificationContent()
         content.interruptionLevel = .timeSensitive
-        content.title = "SkyPhone pairing code"
-        content.body = code
+        let deviceName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        content.title = "Pairing only · \(code)"
+        content.body = "“Enter Passcode” means the passcode you use to unlock your \(deviceName)."
         let request = UNNotificationRequest(identifier: "phone-probe-pairing", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }
