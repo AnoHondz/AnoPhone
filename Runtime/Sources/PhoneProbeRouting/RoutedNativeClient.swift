@@ -28,9 +28,18 @@ public actor RouteDiagnostics {
     func record(_ operation: String, _ outcome: String, failure: NativeSessionFailure? = nil, target: String? = nil) {
         sequence += 1
         if let target {
-            let rejected = failure?.stage == "pair_verify_m2_authentication" ||
-                failure?.stage == "pair_verify_peer_rejection"
-            checks[target] = (sequence, rejected ? "rejected" : outcome)
+            // Only transport failures are safe to replay. Keep the app-facing
+            // vocabulary finite and never forward an endpoint or device ID.
+            let result: String
+            switch failure?.stage {
+            case "pair_verify_m2_authentication", "pair_verify_peer_rejection": result = "rejected"
+            case "pair_verify_transport" where failure?.retryable == true: result = "transport"
+            case "pair_verify_timeout" where failure?.retryable == true: result = "timeout"
+            case "pair_verify" where failure?.code == "remote_pairing_connect_failed" && failure?.retryable == true:
+                result = "unreachable"
+            default: result = outcome
+            }
+            checks[target] = (sequence, result)
         }
         if operation == "verify", outcome == "started" { value.verificationAttempts += 1 }
         if operation == "verify", outcome == "succeeded" { value.verificationSuccesses += 1 }

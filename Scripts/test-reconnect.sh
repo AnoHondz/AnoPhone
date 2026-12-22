@@ -448,6 +448,45 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             if mode == "repeat" { precondition(checks.last == .firstFrame) }
             if ["expired","stale"].contains(mode) { precondition(start.duration(to:ContinuousClock.now) == .seconds(10)) }
         }
+        for mode in ["transport", "timeout", "unreachable", "rejected", "failed", "repeat", "stale", "started", "late", "lateReject"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.publishSnapshot = mode != "stale"
+            SkyPhoneAnalytics.outcomes = []
+            let start = ContinuousClock.now
+            ContinuousClock.tick = {
+                let seconds = start.duration(to: ContinuousClock.now).components.seconds
+                if seconds == 1 {
+                    let initial = ["started","late"].contains(mode) ? "started" :
+                        (["repeat","stale","lateReject"].contains(mode) ? "transport" : mode)
+                    phone.verificationResult = (1, initial)
+                    if mode == "rejected" { phone.devices[0].reachability = .reachable }
+                } else if mode == "late" && seconds == 4 {
+                    phone.verificationResult = (2, "timeout")
+                } else if phone.restarts == 1 && (mode != "late" || seconds == 6) {
+                    phone.devices[0].reachability = .reachable
+                    phone.verificationResult = (3, mode == "repeat" ? "transport" : mode == "lateReject" ? "rejected" : "succeeded")
+                } else if mode == "started" && seconds == 4 {
+                    phone.devices[0].reachability = .reachable
+                    phone.verificationResult = (2, "succeeded")
+                }
+            }
+            do {
+                try await phone.waitForPhone(target)
+                precondition(["transport","timeout","unreachable","started","late"].contains(mode))
+                precondition(phone.connects == 1 && phone.opened == "one")
+                if mode != "started" {
+                    let cause = mode == "late" ? "timeout" : mode
+                    precondition(SkyPhoneAnalytics.outcomes == ["verifyRetry_" + cause, "verifyRecovered"])
+                }
+            } catch DiscoveryIssue.verificationRejected { precondition(["rejected","lateReject"].contains(mode) && phone.connects == 0) }
+              catch DiscoveryIssue.verificationFailed { precondition(["failed","repeat"].contains(mode) && phone.connects == 0) }
+              catch DiscoveryIssue.noResponse { precondition(mode == "stale" && phone.connects == 0) }
+            ContinuousClock.tick = nil
+            precondition(phone.restarts == (["rejected","failed","started"].contains(mode) ? 0 : 1))
+            precondition(start.duration(to: ContinuousClock.now) <= .seconds(10))
+        }
         print("Discovery and preparation deadlines, overlap, cancellation, cleanup, reconnect, repeated screenshot sessions and landscape frame freshness passed")
     }
 }

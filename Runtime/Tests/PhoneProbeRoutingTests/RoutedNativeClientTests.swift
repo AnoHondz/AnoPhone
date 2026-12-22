@@ -114,3 +114,21 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
     #expect(!json.contains("synthetic-device"))
     #expect(!json.contains("synthetic-peer"))
 }
+
+@Test func verificationDistinguishesTransientTransportFromAuthentication() async {
+    let diagnostics = RouteDiagnostics(mode: .direct)
+    for (stage, code, retryable, expected) in [
+        ("pair_verify_m2_authentication", "pair_verify_failed", false, "rejected"),
+        ("pair_verify_peer_rejection", "pair_verify_failed", false, "rejected"),
+        ("pair_verify_m2_signature", "pair_verify_failed", false, "failed"),
+        ("pair_verify_transport", "pair_verify_failed", true, "transport"),
+        ("pair_verify_timeout", "pair_verify_failed", true, "timeout"),
+        ("pair_verify_transport", "pair_verify_failed", false, "failed"),
+        ("pair_verify", "remote_pairing_connect_failed", true, "unreachable")
+    ] {
+        await diagnostics.record("verify", "failed", failure: NativeSessionFailure(code: code,
+            stage: stage, retryable: retryable), target: "fixture")
+        let check = await diagnostics.verification(for: "fixture")
+        #expect(check?.1 == expected)
+    }
+}

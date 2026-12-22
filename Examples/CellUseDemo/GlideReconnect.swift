@@ -221,9 +221,13 @@ enum PreparationStep: UInt8 {
         let probe = phoneNetworkProbe()
         defer { probe.stop() }
         let id = selected.id.rawValue
-        var baseline = await verification(for: id)?.0 ?? 0
+        let initialVerification = await verification(for: id)
+        var baseline = initialVerification?.0 ?? 0
         var restarted = false
         var verifiedAttempt = false
+        var verifying = initialVerification?.1 == "started"
+        var verifySnapshot: Int?
+        var verifiedAfterRestart = false
         func blocked(_ issue: DiscoveryIssue) -> DiscoveryIssue {
             if issue == .verificationRejected { outcome = .rejection }
             SkyPhoneAnalytics.discovery(issue.rawValue, restarted: restarted)
@@ -284,17 +288,47 @@ enum PreparationStep: UInt8 {
                 UserDefaults.standard.set(true,forKey:"glide.connectedOnce")
                 return
             }
-            if !requested, retrySnapshot != nil {
-                // A rejection can arrive with the fresh availability snapshot.
-                // Check before opening a second transport, even for reachable IDs.
-                if let (sequence, result) = await verification(for: id), sequence > baseline,
-                   result == "rejected" { throw blocked(.verificationRejected) }
+            if !requested, !backgrounded {
+                // Consume a native result before trusting a cached reachable
+                // snapshot. Only explicitly retryable transport failures qualify.
+                let result = await verification(for: id)
                 try Task.checkCancellation()
                 guard ContinuousClock.now < deadline else { break }
-                guard localConnection.status == .connected else { throw blocked(.vpnDisconnected) }
-                guard !backgrounded else { throw GlideReconnectError.unavailable }
+                if let (sequence, status) = result, sequence > baseline {
+                    baseline = sequence
+                    verifying = status == "started"
+                    if status == "rejected" { throw blocked(.verificationRejected) }
+                    if status == "succeeded" {
+                        verifiedAttempt = false
+                        verifiedAfterRestart = true
+                    } else if status == "failed" {
+                        // A native protocol or identity check failed closed.
+                        throw blocked(.verificationFailed)
+                    } else if ["transport", "timeout", "unreachable"].contains(status) {
+                        verifiedAttempt = true
+                        verifiedAfterRestart = false
+                        guard !preparingImage, verifySnapshot == nil, retrySnapshot == nil,
+                              canStart, !backgrounded else { throw blocked(.verificationFailed) }
+                        if probe.denied { throw blocked(.localNetworkDenied) }
+                        if localConnection.status != .connected { throw blocked(.vpnDisconnected) }
+                        restarted = true
+                        verifySnapshot = discoverySnapshots
+                        SkyPhoneAnalytics.discovery("verifyRetry_" + status, restarted: true)
+                        // A late failure gets a short fresh verification window.
+                        // The overall ten-second deadline still covers connection.
+                        deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
+                        try await restartPhoneDiscovery()
+                        continue
+                    }
+                }
+                if probe.denied { throw blocked(.localNetworkDenied) }
+                if retrySnapshot != nil || verifySnapshot != nil {
+                    if localConnection.status != .connected { throw blocked(.vpnDisconnected) }
+                    guard !backgrounded else { throw GlideReconnectError.unavailable }
+                }
             }
             if !requested, !backgrounded, canStart, discoveryActive,
+               verifySnapshot.map({ verifiedAfterRestart && discoverySnapshots > $0 }) ?? true,
                retrySnapshot.map({ discoverySnapshots > $0 }) ?? true,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
                 if preparingImage && !skyphone_arm_ddi(token) { throw GlideReconnectError.busy }
@@ -303,17 +337,13 @@ enum PreparationStep: UInt8 {
                 requested = true
                 probe.stop()
                 deadline = preparingImage ? ContinuousClock.now.advanced(by: .seconds(270)) : ordinaryDeadline
-                if restarted && retrySnapshot == nil { SkyPhoneAnalytics.discovery("rediscovered", restarted: true) }
+                if restarted && retrySnapshot == nil {
+                    SkyPhoneAnalytics.discovery(verifySnapshot == nil ? "rediscovered" : "verifyRecovered", restarted: true)
+                }
             }
             if !requested, !backgrounded {
-                let result = await verification(for: id)
-                try Task.checkCancellation()
-                if let (sequence, outcome) = result, sequence > baseline {
-                    if outcome == "rejected" { throw blocked(.verificationRejected) }
-                    verifiedAttempt = outcome == "failed"
-                }
-                if probe.denied { throw blocked(.localNetworkDenied) }
-                if !restarted, canStart, !discoveryActive || ContinuousClock.now >= restartAt {
+                // Avoid interrupting a live Pair Verify exchange at the generic two-second mark.
+                if !restarted, canStart, !discoveryActive || (!verifying && ContinuousClock.now >= restartAt) {
                     restarted = true
                     SkyPhoneAnalytics.discovery("restart", restarted: true)
                     try await restartPhoneDiscovery()
@@ -327,7 +357,7 @@ enum PreparationStep: UInt8 {
                 // the first frame, even immediately after a save. Wait for teardown to
                 // finish, then rebuild discovery once, retaining the same ID,
                 // vault and absolute deadline. Never retry an auth rejection.
-                guard !preparingImage, retrySnapshot == nil, let failedStage = lastCheck,
+                guard !preparingImage, verifySnapshot == nil, retrySnapshot == nil, let failedStage = lastCheck,
                       failedStage == .connection || failedStage == .firstFrame,
                       lastFailure == .secureConnectionFailed,
                       !backgrounded, localConnection.status == .connected else {
