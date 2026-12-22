@@ -1182,15 +1182,16 @@ private struct PhoneTapCheck: View {
                     }
                     .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.3), value: passed)
                     VStack(spacing: 8) {
-                        Text(passed ? "It works!" : "Watch SkyPhone tap")
+                        Text(passed ? "Test passed" : "Check screen and touch")
                             .font(.title.bold())
                         if !passed {
-                            Text("Keep your iPhone upright. SkyPhone will read the code and tap the logo for you.")
+                            Text(running ? "SkyPhone reads this code automatically. There’s nothing to enter."
+                                         : "Keep your iPhone upright. SkyPhone will tap the logo once. Don’t tap it yourself.")
                                 .foregroundStyle(.secondary)
                         }
                     }
                     // Keep the challenge legible for screen verification.
-                    if !passed {
+                    if running && !passed {
                         Text(model.challenge)
                             .font(.system(size: 30, weight: .bold, design: .monospaced))
                             .lineLimit(1).minimumScaleFactor(0.5)
