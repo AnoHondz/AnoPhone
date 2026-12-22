@@ -116,3 +116,11 @@ Connected, Pairing Saved and Phone Setup Completed to measure actual outcomes.
 `Setup Recovery` with `wifiRestored` marks a single automatic discovery retry
 after Wi-Fi returns and the setup screen is active. No SSID or addresses are
 collected. Build 110's pre-VPN `networkUnavailable` blocker is retired.
+
+When first setup needs to replace a detected VPN, users can choose to download
+verified developer-image files before switching. `Developer Image Prefetch`
+records only `outcome` (started, verified, failed). These are pre-switch downloads,
+not evidence that the image was mounted or phone control is ready. Keeping the
+VPN or closing the sheet does not authorize a switch. Previously cached files
+are verified again before use. Preparing the phone still requires separate
+consent. The native downloader retains both sources for missing files.

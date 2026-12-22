@@ -302,7 +302,7 @@ struct PhoneSetup: View {
         .onChange(of: wifi.path) { _, _ in resumeDiscoveryIfNeeded() }
         .onChange(of: discoveryFailed) { _, _ in resumeDiscoveryIfNeeded() }
         .onChange(of: canResumeDiscovery) { _, _ in resumeDiscoveryIfNeeded() }
-        .vpnChoice(vpnChoice)
+        .vpnChoice(vpnChoice, offerDownload: !returning)
         .sheet(isPresented:$showingFeedback) {
             if let endpoint = SendFeedback.endpoint {
                 NavigationStack {

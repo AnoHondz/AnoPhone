@@ -51,6 +51,12 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Open SkyPhone Settings"].exists)
         app.buttons["Continue"].tap()
+        // Declining the optional prefetch must still allow an explicit switch.
+        let prefetch = app.switches["Download setup files first"].firstMatch
+        if prefetch.waitForExistence(timeout: 2), prefetch.value as? String == "1" {
+            XCTAssertTrue(app.buttons["Download & switch VPN"].exists)
+            prefetch.tap()
+        }
         let change = app.buttons["Use SkyPhone VPN"]
         XCTAssertTrue(change.waitForExistence(timeout: 6))
         change.tap()

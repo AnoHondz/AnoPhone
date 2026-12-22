@@ -120,6 +120,10 @@ enum SkyPhoneAnalytics {
         send(name:"Local Tap Check", properties:["outcome":outcome], flush:true)
     }
 
+    static func prefetch(_ outcome: String) {
+        send(name:"Developer Image Prefetch", properties:["outcome":outcome], flush:true)
+    }
+
     static func vpnChoice(_ outcome: String) {
         send(name:"Phone VPN Choice", properties:["outcome":outcome], flush:true)
     }
