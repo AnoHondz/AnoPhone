@@ -38,7 +38,13 @@ struct TrojanSettings: View {
 
     private func save() {
         do {
-            if profile.enabled || hasSavedNode { try TrojanVault.save(draft()) }
+            if profile.enabled {
+                try TrojanVault.save(draft())
+            } else if hasSavedNode, var stored = try TrojanVault.read() {
+                // Discard hidden edits when disabling. Preserve the last saved node.
+                stored.enabled = false
+                try TrojanVault.save(stored)
+            }
             saved()
             dismiss()
         } catch { feedback = error.localizedDescription }

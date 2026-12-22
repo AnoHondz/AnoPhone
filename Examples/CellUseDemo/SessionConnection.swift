@@ -100,7 +100,8 @@ enum ChatGPTReachability {
 
     static func isNetworkFailure(_ error: Error) -> Bool {
         #if os(iOS)
-        if error is TrojanFailure { return true }
+        // A local proxy error cannot establish that the VPN broke connectivity.
+        if error is TrojanFailure { return false }
         #endif
         guard let url = error as? URLError else { return false }
         return [.timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,

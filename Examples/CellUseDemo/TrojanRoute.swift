@@ -119,6 +119,7 @@ enum TrojanRoute {
             return result
         } catch {
             try Task.checkCancellation()
+            if (error as? URLError)?.code == .timedOut { throw URLError(.timedOut) }
             throw TrojanFailure.connection
         }
     }
