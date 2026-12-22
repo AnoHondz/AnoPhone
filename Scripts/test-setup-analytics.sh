@@ -134,6 +134,35 @@ precondition(support.supportID == nil)
 support.record(.blocked(.localNetworkDenied))
 precondition(support.supportID == "NET-02" && events.count == prior)
 precondition(SetupJourney.reference(.pairingTimeout) != SetupJourney.reference(.secureConnectionFailed))
+// A hint does not block the VPN step or alter the setup progress.
+let advisory = makeJourney()
+advisory.start(returning:false)
+advisory.record(.wifi(.unavailable))
+advisory.record(.step(.vpn))
+advisory.record(.step(.connected))
+precondition(events.suffix(3) == ["Setup Wi-Fi Path","VPN Connection Started","VPN Connected"])
+precondition(reasons.last == "unavailable" && advisory.supportID == nil)
+var wifi = SetupJourney.WiFiRecovery()
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
+wifi.path = .available
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
+wifi.path = .unavailable
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
+// Leaving the failed discovery screen disarms any pending retry.
+precondition(!wifi.shouldRetry(failedDiscovery:false, canResume:true))
+wifi.path = .available
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
+wifi.path = .unavailable
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
+wifi.path = .available
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:false))
+precondition(wifi.shouldRetry(failedDiscovery:true, canResume:true))
+advisory.record(.recovery(.wifiRestored))
+precondition(reasons.last == "wifiRestored" && events.last == "Setup Recovery")
+wifi.path = .unavailable
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
+wifi.path = .available
+precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
 print("Setup analytics checks passed")
 SWIFT
 swiftc -swift-version 6 Examples/CellUseDemo/SetupJourney.swift "$tmp/main.swift" -o "$tmp/test"

@@ -82,7 +82,7 @@ final class SetupJourney {
     }
 
     enum Recovery: String {
-        case discoveryHelpExpanded, pairingModeMissing
+        case discoveryHelpExpanded, pairingModeMissing, wifiRestored
         case pairingRetryRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
         case retry, openSettings, checkWithoutDownload, preparePhone
     }
@@ -111,12 +111,32 @@ final class SetupJourney {
     }
 
     enum Execution: String { case granted, fallback, expired }
+    // A Wi-Fi path hint is neither a probe of the local tunnel nor proof of
+    // Bonjour visibility. It can trigger one discovery retry, never a VPN switch.
+    struct WiFiRecovery {
+        enum Path: String, Sendable { case unknown, unavailable, available }
+        var path: Path = .unknown
+        private var waiting = false
+        private var retried = false
+
+        mutating func shouldRetry(failedDiscovery: Bool, canResume: Bool) -> Bool {
+            guard failedDiscovery, !retried else { waiting = false; return false }
+            if path == .unavailable { waiting = true }
+            guard waiting, path == .available, canResume else { return false }
+            retried = true
+            waiting = false
+            return true
+        }
+    }
+
     enum Signal {
+        case wifi(WiFiRecovery.Path)
         case execution(Execution)
         case handoff(Handoff.Event)
         case step(Step), blocked(Reason), recovery(Recovery), exited, background, resumed
         var name: String {
             switch self {
+            case .wifi: "Setup Wi-Fi Path"
             case .execution: "Pairing Background Work"
             case .handoff: "Pairing Handoff"
             case .step(let step): step.rawValue
@@ -129,6 +149,7 @@ final class SetupJourney {
         }
         var reason: String? {
             switch self {
+            case .wifi(let path): path.rawValue
             case .execution(let event): event.rawValue
             case .handoff(let event): event.rawValue
             case .blocked(let reason): reason.rawValue

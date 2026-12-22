@@ -47,6 +47,7 @@ struct PhoneSetup: View {
     @State private var helpExpanded = false
     @State private var returningFromNetworkSettings = false
     @State private var needsPairingRetry = false
+    @State private var wifi = SetupJourney.WiFiRecovery()
     @State private var handoff = SetupJourney.Handoff()
     @State private var nearbyHosts: NWBrowser?
     @State private var showModeHelp = false
@@ -297,6 +298,10 @@ struct PhoneSetup: View {
         .onChange(of:model.phoneReady) { _, ready in
             if stage == .ready && !ready && !tools { stage = .welcome }
         }
+        .task { await observeWiFi() }
+        .onChange(of: wifi.path) { _, _ in resumeDiscoveryIfNeeded() }
+        .onChange(of: discoveryFailed) { _, _ in resumeDiscoveryIfNeeded() }
+        .onChange(of: canResumeDiscovery) { _, _ in resumeDiscoveryIfNeeded() }
         .vpnChoice(vpnChoice)
         .sheet(isPresented:$showingFeedback) {
             if let endpoint = SendFeedback.endpoint {
@@ -363,7 +368,7 @@ struct PhoneSetup: View {
         case .expired:
             EmptyView()
         case .pair:
-            Text("Stay on Wi-Fi. You’ll approve SkyPhone in Developer Mode on this \(deviceName).")
+            Text("You’ll approve SkyPhone in Developer Mode on this \(deviceName).")
                 .multilineTextAlignment(.center)
             primary("Start pairing") { pair() }
         case .pairing:
@@ -450,7 +455,9 @@ struct PhoneSetup: View {
                     VStack(spacing:8) {
                         HStack {
                             if discoveryStatus == .checking { ProgressView().controlSize(.small) }
-                            Text(discoveryStatus.message)
+                            Text(discoveryFailed && wifi.path == .unavailable
+                                 ? "Join a network in Settings → Wi-Fi, then return to SkyPhone."
+                                 : discoveryStatus.message)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal:false,vertical:true)
@@ -726,23 +733,39 @@ struct PhoneSetup: View {
         return false
     }
 
-    // Ask about Wi-Fi directly. A VPN may mask it on the default path.
-    private static func wifiAvailable() async -> Bool {
+    private var discoveryFailed: Bool {
+        stage == .reveal && (discoveryStatus == .unavailable || discoveryStatus == .notVisible)
+    }
+
+    private var canResumeDiscovery: Bool {
+        phase == .active && !showModeHelp && !showingFeedback && !tools
+    }
+
+    private func resumeDiscoveryIfNeeded() {
+        if wifi.shouldRetry(failedDiscovery:discoveryFailed, canResume:canResumeDiscovery) {
+            retryDiscovery(.wifiRestored)
+        }
+    }
+
+    // Observe while the sheet is visible. Never wait for this callback to start
+    // the route check. A Wi-Fi-specific path can be down on a usable local VPN.
+    private func observeWiFi() async {
         let monitor = NWPathMonitor(requiredInterfaceType:.wifi)
-        let (stream, sink) = AsyncStream<Bool>.makeStream()
+        let (stream, sink) = AsyncStream<SetupJourney.WiFiRecovery.Path>.makeStream(
+            bufferingPolicy:.bufferingNewest(1))
         monitor.pathUpdateHandler = { path in
-            sink.yield(path.status != .unsatisfied)
+            switch path.status {
+            case .satisfied: sink.yield(.available)
+            case .unsatisfied: sink.yield(.unavailable)
+            default: sink.yield(.unknown)
+            }
         }
         monitor.start(queue:DispatchQueue(label:"skyphone.setup.wifi"))
         defer { monitor.cancel(); sink.finish() }
-        // An inconclusive path should not block setup.
-        let timeout = Task {
-            try await Task.sleep(for:.milliseconds(750))
-            sink.yield(true)
+        for await path in stream {
+            guard !Task.isCancelled else { return }
+            wifi.path = path
         }
-        defer { timeout.cancel() }
-        for await available in stream { return available }
-        return true
     }
 
     private func begin(forcePair:Bool = false, refreshed:Bool = false) {
@@ -762,13 +785,7 @@ struct PhoneSetup: View {
             if model.hasSession || model.agentRun != nil || model.initialized { await model.stop() }
             guard !Task.isCancelled else { return }
             if !simulatedVPN && !returning && model.localConnection.status != .connected {
-                let wifi = await Self.wifiAvailable()
-                guard !Task.isCancelled else { return }
-                if !wifi {
-                    journey.record(.blocked(.networkUnavailable))
-                    fail("Join a Wi-Fi network in Settings, then return to SkyPhone and tap Try again.")
-                    return
-                }
+                journey.record(.wifi(wifi.path))
             }
             journey.record(.step(.vpn))
             do {
@@ -782,7 +799,12 @@ struct PhoneSetup: View {
                 if !Task.isCancelled { stage = .welcome }
                 return
             } catch {
-                if !Task.isCancelled { journey.record(.blocked(.vpnFailed)); fail("SkyPhone couldn’t connect. Try again and tap Allow if asked to add a VPN configuration. If your VPN is required, check with your provider or IT team.") }
+                if !Task.isCancelled {
+                    journey.record(.blocked(.vpnFailed))
+                    fail(wifi.path == .unavailable
+                         ? "SkyPhone couldn’t connect. Join a network in Settings → Wi-Fi, then tap Try again. Tap Allow if asked to add the VPN."
+                         : "SkyPhone couldn’t connect. Try again and tap Allow if asked to add a VPN configuration. If your VPN is required, check with your provider or IT team.")
+                }
                 return
             }
             guard !Task.isCancelled else { return }

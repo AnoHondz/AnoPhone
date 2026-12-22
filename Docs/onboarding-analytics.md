@@ -106,3 +106,13 @@ Support references on Setup Blocked and the feedback screen
 - PHONE-01 covers a locked or busy phone. PREP-01 covers developer image preparation. CTRL-01 covers frames or controls.
 
 Use setup_reason and setup_step for detail. Do not request private credentials, codes or device addresses.
+
+### Build 111 Wi-Fi observation
+
+For a first setup without an already connected route, `Setup Wi-Fi Path` records
+`setup_reason` as `available`, `unavailable`, or `unknown` before VPN connection.
+An unavailable Wi-Fi path is advisory. Follow these installations through VPN
+Connected, Pairing Saved and Phone Setup Completed to measure actual outcomes.
+`Setup Recovery` with `wifiRestored` marks a single automatic discovery retry
+after Wi-Fi returns and the setup screen is active. No SSID or addresses are
+collected. Build 110's pre-VPN `networkUnavailable` blocker is retired.
