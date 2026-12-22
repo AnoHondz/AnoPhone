@@ -19,7 +19,7 @@ final class DiscoveryTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["VPN configuration"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Continue"].exists)
             XCTAssertFalse(app.staticTexts["Turn on Developer Mode"].exists)
-            XCTAssertFalse(app.buttons["Start pairing"].exists)
+            XCTAssertFalse(app.buttons["Get pairing code"].exists)
         }
         openFirstRunSetup()
         app.buttons["Close"].tap()
@@ -48,7 +48,7 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Developer Mode help"].exists)
         app.buttons["Try again"].tap()
         XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Start pairing"].exists)
+        XCTAssertFalse(app.buttons["Get pairing code"].exists)
     }
 
     @MainActor
@@ -105,9 +105,12 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Still missing?"].exists)
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         tap("Continue")
-        XCTAssertTrue(app.buttons["Start pairing"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Get pairing code"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Get Settings ready"].exists)
-        XCTAssertTrue(app.staticTexts["“Enter Passcode” means your usual iPhone unlock passcode."].exists)
+        XCTAssertTrue(app.staticTexts["Settings → Privacy & Security → Developer Mode"].exists)
+        XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
+        XCTAssertFalse(app.staticTexts["Enter Passcode"].exists)
+        XCTAssertTrue(app.buttons["Developer Mode missing?"].exists)
         XCTAssertFalse(app.buttons["Restart pairing"].exists)
         XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
     }

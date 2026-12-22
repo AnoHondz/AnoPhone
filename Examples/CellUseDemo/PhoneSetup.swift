@@ -108,7 +108,7 @@ struct PhoneSetup: View {
         case .reveal: discoveryStatus == .denied ? "Allow Local Network" : "Turn on Developer Mode"
         case .preparingPairing: "Preparing to pair"
         case .starting: "Setting up SkyPhone"
-        case .pair: UIDevice.current.userInterfaceIdiom == .pad ? "Pair this iPad" : "Pair this iPhone"
+        case .pair: "Get Settings ready"
         case .pairing:
             model.pairingAttempt?.phase == .saving ? "Saving pairing" :
                 (model.pairingCode != nil ? (refreshedCode ? "Your new pairing code" : "Your pairing code") : "Preparing your code")
@@ -133,7 +133,7 @@ struct PhoneSetup: View {
         case .pairing:
             if model.pairingAttempt?.phase == .saving { return "Finishing the connection. Keep this iPhone unlocked." }
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : nil
-        case .expired: return "The old code no longer works. You’ll need to pair again."
+        case .expired: return "Leave Developer Mode open in Settings and get a new code here."
         case .choose: return "Choose only the iPhone you’re holding."
         case .finding:
             if let phoneCheck { return phoneCheck.rawValue + "… Keep SkyPhone open and your iPhone unlocked." }
@@ -335,69 +335,61 @@ struct PhoneSetup: View {
         case .reveal:
             developerModeInstructions
         case .expired:
+            EmptyView()
+        case .pair:
             VStack(alignment:.leading,spacing:14) {
-                item("1.circle.fill","Get a new code","Tap the button below and wait for your new six-digit code.")
-                item("2.circle.fill","Return to Settings","Tap “Pair with \(model.pairingHostName)” again. Use the new code only when asked for a pairing code.")
-            }.card()
-        case .pair, .pairing:
-            if let code = model.pairingCode, stage == .pairing {
-                VStack(spacing:8) {
-                    item("lock.fill","If you see “Enter Passcode”","Use the passcode that unlocks this \(deviceName). Never enter the pairing code there.")
+                Text("Settings → Privacy & Security → Developer Mode")
+                    .font(.headline).fixedSize(horizontal:false,vertical:true)
+                Text("Leave that page open, then switch back here. Your code starts when you tap below.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }.frame(maxWidth:.infinity,alignment:.leading).card()
+            primary("Get pairing code") { pair() }
+            Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
+                .font(.subheadline.weight(.medium)).tint(.secondary).frame(minHeight:44)
+        case .pairing:
+            if let code = model.pairingCode {
+                VStack(alignment:.leading,spacing:14) {
+                    if model.pairingAttempt?.phase != .peerConnected {
+                        item("gearshape.fill","Switch back to Settings","Tap “Pair with \(model.pairingHostName)”, then Pair.")
+                        Divider()
+                    }
+                    item("lock.fill","Enter Passcode","Use your usual \(deviceName) unlock passcode. Never use the code below.")
                     Divider()
-                    Text("Only when asked for a pairing code")
-                        .font(.headline).multilineTextAlignment(.center)
+                    Text("Only for the pairing code prompt")
+                        .font(.headline).multilineTextAlignment(.center).frame(maxWidth:.infinity)
                     Text(verbatim:code)
                         .font(.system(size:40,weight:.bold,design:.monospaced))
                         .tracking(4).minimumScaleFactor(0.65).lineLimit(1)
-                        .foregroundStyle(.blue)
-                    if model.pairingAttempt?.phase == .peerConnected {
-                        Text("Settings connected. Return here when pairing is complete.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    } else if handoff.offerHelp && waitingForPeer {
-                        Text("Still waiting for Settings. Reopen Developer Mode and tap “Pair with \(model.pairingHostName)”. If that row isn’t listed, restart pairing below for a new code.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    } else if refreshedCode {
-                        Text("In Settings, select “Pair with \(model.pairingHostName)” again.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .foregroundStyle(.blue).frame(maxWidth:.infinity)
+                }.card()
+                if model.pairingAttempt?.phase == .peerConnected {
+                    Text("Return here when pairing is complete.").font(.subheadline)
+                } else if waitingForPeer {
+                    if handoff.offerHelp {
+                        Text("Can’t find \(model.pairingHostName)? Reopen Developer Mode or restart pairing.")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                }.card()
-            }
-            if stage == .pair {
-                VStack(alignment:.leading,spacing:16) {
-                    item("1.circle.fill","Get Settings ready","Open Settings → Privacy & Security → Developer Mode, then come back here.")
-                    Divider()
-                    item("2.circle.fill","Start pairing","Remember the six digits. Switch back to Settings and tap “Pair with \(model.pairingHostName)”.")
-                }.card()
-                Label {
-                    Text("“Enter Passcode” means your usual \(deviceName) unlock passcode.").font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
-                } icon: { Image(systemName:"lock.fill").foregroundStyle(.secondary) }
-                .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,12)
-                primary("Start pairing") { pair() }
-                Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
-                    .font(.subheadline.weight(.medium)).tint(.secondary).frame(minHeight:44)
-            } else if model.pairingCode != nil {
-                VStack(alignment:.leading,spacing:12) {
-                    item("gearshape.fill","Switch to Settings now","In Developer Mode, tap “Pair with \(model.pairingHostName)”.")
-                    Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight:44).padding(.leading,38)
-                        .accessibilityHint("Tries to make Developer Mode appear in Settings.")
-                }.card()
-
-                Button("Restart pairing") {
-                    Task { @MainActor in
-                        // Recheck at cancellation time. Saving may have started since the tap.
-                        guard stage == .pairing, model.pairing, !model.pairedNow,
-                              model.pairingAttempt?.canRetryDeveloperMode == true else { return }
-                        journey.record(.recovery(.restartPairing))
-                        work?.cancel()
-                        stage = .starting
-                        // Let the old host release its listener before advertising again.
-                        await model.cancelPairing()
-                        guard stage == .starting, !Task.isCancelled else { return }
-                        pair(refreshed:true)
-                    }
-                }.buttonStyle(.bordered)
+                    Menu {
+                        Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
+                        Button("Restart pairing") {
+                            Task { @MainActor in
+                                // Recheck at cancellation time. Saving may have started since the tap.
+                                guard stage == .pairing, model.pairing, !model.pairedNow,
+                                      model.pairingAttempt?.canRetryDeveloperMode == true else { return }
+                                journey.record(.recovery(.restartPairing))
+                                work?.cancel()
+                                stage = .starting
+                                // Let the old host release its listener before advertising again.
+                                await model.cancelPairing()
+                                guard stage == .starting, !Task.isCancelled else { return }
+                                pair(refreshed:true)
+                            }
+                        }
+                    } label: {
+                        Label("Pairing help",systemImage:"questionmark.circle")
+                            .font(.subheadline.weight(.medium)).frame(minHeight:44)
+                    }.tint(.secondary)
+                }
             }
         case .choose:
             ForEach(model.devices) { device in
@@ -468,7 +460,7 @@ struct PhoneSetup: View {
             Divider()
             item("2.circle.fill","Return to \(appName)", needsReplacementCode
                  ? "Your previous code expired. Once Developer Mode is on, tap Get a new code."
-                 : "Tap Continue once Developer Mode is on.")
+                 : "Leave Developer Mode open and switch back here. Tap Continue.")
             if modeDisabled { reportButton }
         }.card()
     }
