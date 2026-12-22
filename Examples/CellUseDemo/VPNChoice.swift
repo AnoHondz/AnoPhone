@@ -83,7 +83,7 @@ struct VPNChoiceSheet: View {
                         .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Text("SkyPhone checks your VPN automatically. If you see this prompt, it couldn’t connect to this device through your VPN.")
                     Text("Shadowrocket").font(.headline)
-                    Text("In Shadowrocket, open Settings → Other. If available, try turning on Include Route 10.7.0.1/32. Reconnect Shadowrocket, then return to SkyPhone and retry setup.")
+                    Text("In Shadowrocket, open Settings and scroll to Misc. Turn on Include Routes 10.7.0.1/32 if available. Reconnect Shadowrocket, then return to SkyPhone and retry setup.")
                     Text("Other VPNs").font(.headline)
                     Text("Ask your provider or IT team if your VPN can route 10.7.0.1 back to this device. If you need your VPN for ChatGPT or work, cancel instead of switching.")
                 } else {
