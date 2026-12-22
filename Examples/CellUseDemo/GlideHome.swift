@@ -157,7 +157,7 @@ struct GlideHome: View {
         if account.needsAccessDecision {
             return "Check your connection and try again. If you continue, SkyPhone will verify access when you start a session."
         }
-        return canStart ? "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI. Long or non-ASCII text replaces the clipboard." : "Set up screen sharing and touch control."
+        return canStart ? "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI." : "Set up screen sharing and touch control."
     }
     private var showsReply: Bool {
         live.active && live.note != nil && live.issue == nil && !live.quietInput && !live.paused
@@ -544,7 +544,7 @@ struct GlideHome: View {
                     if showAccessConfirmation && live.issue == nil && !showVPNWarning {
                         accessConfirmation.padding(.top,18).transition(.opacity)
                     } else {
-                        Text(live.issue == nil && !showVPNWarning ? "Pause or stop anytime" : "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI. Long or non-ASCII text replaces the clipboard.").font(.footnote).foregroundStyle(ink.opacity(0.67))
+                        Text(live.issue == nil && !showVPNWarning ? "Pause or stop anytime" : "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI.").font(.footnote).foregroundStyle(ink.opacity(0.67))
                             .padding(.top,18)
                     }
                 }
@@ -694,7 +694,7 @@ struct GlideHome: View {
             Button("Start listening") { SkyPhoneAnalytics.gate(.consent); shortcutConsent = true; startSession() }
             Button("Cancel",role:.cancel) { SkyPhoneAnalytics.gate(.blocked, reason:.sharingCancelled) }
         } message: {
-            Text("This and future shortcut runs will share your microphone and entire screen, including visible notifications, with OpenAI. Long or non-ASCII text replaces the clipboard. Sharing continues when you return here until you tap Pause or Stop.")
+            Text("This and future shortcut runs will share your microphone and entire screen, including visible notifications, with OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
         }
         .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }
         .onChange(of:phase,initial:true) { _, phase in
@@ -852,6 +852,11 @@ private struct SkydiveSettings: View {
                     Text("Device checks")
                 } footer: {
                     Text("Test screen capture and one tap inside SkyPhone over the local VPN. No ChatGPT session is started.")
+                }
+                Section("Clipboard") {
+                    Text("SkyPhone uses paste for longer text, emoji and accented letters. This replaces what you last copied. SkyPhone doesn’t restore it.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 if account.signedIn {
                     if shortcutConsent {
