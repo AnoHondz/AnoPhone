@@ -2,6 +2,7 @@
 extern crate self as idevice;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 static CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+static LISTS: AtomicUsize = AtomicUsize::new(0);
 static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 mod tcp {
     pub mod handle {
@@ -39,6 +40,7 @@ mod core_device {
             internal: bool,
             default_apps: bool,
         ) -> Result<Vec<AppListEntry>, ()> {
+            LISTS.fetch_add(1, SeqCst);
             assert!(!clips && removable && !hidden && !internal && default_apps);
             Ok([
                 ("Calendar", "com.apple.mobilecal", false),
@@ -113,12 +115,17 @@ async fn connection_reuse_and_timeout() {
         ("CALENDAR", 1),
         ("WhatsApp", 1),
         ("Whats App", 1),
+        ("Notes", -5),
         ("Whats", -5),
         ("SkyApp", -5),
         ("Notes", -5),
         ("Secret", -5),
         ("com.apple.mobilecal", -5),
     ] {
+        if name == "Whats" {
+            assert_eq!(LISTS.load(SeqCst), 1);
+            tokio::time::advance(std::time::Duration::from_secs(11)).await;
+        }
         let id = unsafe { skydive_launch_begin_named(name.as_ptr(), name.len()) };
         assert_ne!(id, 0);
         tokio::task::yield_now().await;
@@ -126,6 +133,7 @@ async fn connection_reuse_and_timeout() {
     }
     assert_eq!(REQUESTS.load(SeqCst), 7);
     assert_eq!(CONNECTIONS.load(SeqCst), 2);
+    assert_eq!(LISTS.load(SeqCst), 4);
     let stage = |bytes: &[u8]| unsafe { skyphone_stage_text(bytes.as_ptr(), bytes.len()) };
     for invalid in [b"".as_slice(), b"a\nb", b"a\0b", &[0xff], &[b'a';4097]] {
         assert_eq!(stage(invalid), 0);

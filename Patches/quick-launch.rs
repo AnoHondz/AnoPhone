@@ -176,6 +176,10 @@ mod quick_launch {
         }
         let Some(owner) = Owner::register() else { return std::future::pending().await };
         let mut client = None;
+        // Cache only visible names on this connection. Preserve ambiguity and
+        // never extend the lifetime on a hit. Suspension drops the worker.
+        let mut names = std::collections::HashMap::<String, Option<String>>::new();
+        let mut refreshed = None::<tokio::time::Instant>;
         loop {
             // Prewarm when first polled. Never replay a possibly delivered
             // command. Discard an interrupted XPC stream before the next use.
@@ -196,22 +200,27 @@ mod quick_launch {
                 continue;
             };
             let status = timeout(Duration::from_millis(2500), async {
-                let apps;
+
                 let bundle = match &target {
                     Target::Paste(_) => unreachable!(),
                     Target::Fixed(bundle) => *bundle,
                     Target::DisplayName(name) => {
-                        let Ok(installed) = active.list_apps(false, true, false, false, true).await else {
-                            return -2;
-                        };
-                        apps = installed;
-                        let mut matches = apps.iter().filter(|app| {
-                            !app.is_hidden && !app.is_internal && !app.is_app_clip
-                                && display_key(&app.name) == *name
-                        });
-                        let Some(app) = matches.next() else { return -5 };
-                        if matches.next().is_some() { return -5; }
-                        &app.bundle_identifier
+                        if !refreshed.is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                            || !names.contains_key(name) {
+                            let Ok(installed) = active.list_apps(false, true, false, false, true).await else {
+                                return -2;
+                            };
+                            names.clear();
+                            for app in installed {
+                                if app.is_hidden || app.is_internal || app.is_app_clip { continue; }
+                                names.entry(display_key(&app.name))
+                                    .and_modify(|entry| *entry = None)
+                                    .or_insert(Some(app.bundle_identifier));
+                            }
+                            refreshed = Some(tokio::time::Instant::now());
+                        }
+                        let Some(Some(bundle)) = names.get(name) else { return -5 };
+                        bundle.as_str()
                     }
                 };
                 // The request may have expired or been cancelled during lookup.
@@ -221,7 +230,11 @@ mod quick_launch {
                     Err(_) => -3,
                 }
             }).await.unwrap_or(-4);
-            if matches!(status, -2 | -3 | -4) { client = None; }
+            if matches!(status, -2 | -3 | -4) {
+                client = None;
+                names.clear();
+                refreshed = None;
+            }
             finish(id, status);
         }
     }

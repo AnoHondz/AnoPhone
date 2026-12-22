@@ -11,3 +11,13 @@ A detected app switch or retryable input failure closes input admission, discard
 Run `bash Scripts/test-live.sh`, `bash Scripts/test-launch-worker.sh` and, after the native build, `cargo test --manifest-path .build/glide-pairing/Rust/Cargo.toml --locked -p device-hub-ffi -p ictl-ax --lib -- --test-threads=1`.
 
 On a development phone, test a disposable field with accented characters, Japanese, emoji and a string longer than 32 bytes. Check the entire value, including any duplicate or stray characters. In an isolated test build, fail one keyboard delivery before writing it. Verify the input revision changes, the same session returns to ready with a new frame, and only a new command produces input. Switch between Calculator and Clock during a call and verify that controls only resume after new frames. Remove fault injection before installing the candidate.
+
+## Service errors and acknowledgements
+
+After session creation or an ordered command message, a server, internal or rate-limit error can be recovered. During a safety check, before acceptance, on an unknown error, or at the twelfth consecutive error, the session stops. Only a successful phone action resets the count. Recovery cancels active touches and pending launches, keeps command receipts, and closes input admission until a new screen is published. It never initiates a retry. Authentication, quota, expiration, confirmation and safety refusals remain terminal.
+
+Both ink and phone actions feed one acknowledgement queue. It sends up to 16 results per message, at least 25 ms apart. It stops the session if sending fails or the queue would exceed 1,024 results. Incoming commands retain the existing 128-event limit. Local diagnostics retain the total service error count and the last recognized code, without free-form server text.
+
+Short ASCII input waits for each key release with an 8 ms native hold. A vertical scroll holds its endpoint for 50 ms before lift. During the first two seconds after input the renderer can refresh an unchanged image after 250 ms. Motion and post-input confirmation checks still apply. App names are indexed in memory for at most ten seconds on a single launch worker. A missing key forces a fresh lookup. Ambiguous names are refused, hidden/internal apps and clips are excluded, and suspension or a failed connection discards the index. Changes to the installed app list during that window may take up to ten seconds to appear.
+
+Run `bash Scripts/test-call-recovery.sh` for service errors, acknowledgement pacing, cancellation and delivery failure. The design follows [Mobile Dive #6](https://github.com/PallavAg/mobile-dive/pull/6) and [#5](https://github.com/PallavAg/mobile-dive/pull/5).

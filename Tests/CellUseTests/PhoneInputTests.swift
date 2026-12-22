@@ -138,7 +138,7 @@ private func inputReadyRunner() -> (PhoneActionRunner, PhoneFrame) {
         if vertical {
             #expect(events.suffix(2).elementsEqual([.touch(x: 0.25, y: 0.75, phase: .moved),
                                                     .touch(x: 0.25, y: 0.75, phase: .ended)]))
-            #expect(delays.last == 0.12)
+            #expect(delays.last == 0.05)
         }
     }
 }

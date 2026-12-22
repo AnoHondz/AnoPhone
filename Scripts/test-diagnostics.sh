@@ -77,6 +77,7 @@ import Foundation
         d.serviceError(["error":["code":"invalid_event","event_id":"SECRET-ID","message":"SECRET"]],arrival:now+0.125)
         d.finish(.serviceError)
         let failure = d.load()!
+        precondition(failure.serviceErrorCount == 1)
         precondition(failure.serviceCode == "invalid_event" && failure.errorReferencesLastReply == true)
         precondition(failure.errorAfterReplyMs == 125)
         let sanitized = try JSONEncoder().encode(failure)

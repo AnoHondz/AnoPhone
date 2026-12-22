@@ -64,6 +64,7 @@ struct GlideReport: Codable, Sendable {
     }
     // Never persist event identifiers, free-form messages or server payloads.
     var serviceCode: String?
+    var serviceErrorCount: Int?
     var errorReferencesLastReply: Bool?
     var errorAfterReplyMs: Int?
     var errorQueueMs: Int?
@@ -145,6 +146,9 @@ struct GlideReport: Codable, Sendable {
         lastReply = (id,time)
     }
     func serviceError(_ event: [String:Any], arrival: Double) {
+        report.serviceErrorCount = (report.serviceErrorCount ?? 0) + 1
+        report.errorReferencesLastReply = nil
+        report.errorAfterReplyMs = nil
         let detail = event["error"] as? [String:Any]
         let known: Set<String> = ["invalid_event","invalid_request_error","invalid_session","client_upgrade_required",
             "server_error","internal_error","rate_limit_exceeded","rate_limit_error","insufficient_quota",

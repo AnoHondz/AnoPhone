@@ -106,7 +106,7 @@ patch('Vendor/idevice/idevice/src/services/core_device/hid.rs', [
  'crate::time::sleep(std::time::Duration::from_millis(34)).await;')])
 patch('Rust/DeviceHubFFI/src/protocol.rs',[
 ('tokio::time::sleep(INPUT_TAP_HOLD).await;',
- 'tokio::time::sleep(Duration::from_millis(15)).await;'),
+ 'tokio::time::sleep(Duration::from_millis(8)).await;'),
 ('    let (stream, _) = listener.accept().await.map_err(|_| {', '''    #[path = "local-pairing.rs"]
     mod local_pairing;
     let stream = loop {
