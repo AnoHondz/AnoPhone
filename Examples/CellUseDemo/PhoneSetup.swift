@@ -781,7 +781,12 @@ struct PhoneSetup: View {
                 // A lost acknowledgement can leave a usable record. Re-enter normal
                 // discovery first instead of forcing a second pairing over it.
                 if model.needsPairingSaveRecovery {
-                    journey.record(.blocked(.pairingRejected))
+                    let reason: SetupJourney.Reason = switch model.pairingAttempt?.failure {
+                    case .backgroundDenied: .backgroundDenied
+                    case .backgroundExpired: .backgroundExpired
+                    default: .pairingRejected
+                    }
+                    journey.record(.blocked(reason))
                     fail("SkyPhone couldn’t confirm the pairing was saved. Keep this iPhone unlocked and tap Try again to check for a saved pairing.")
                     return
                 }
@@ -946,8 +951,10 @@ struct PhoneSetup: View {
             stage = .welcome
         case .deviceLocked: fail("Unlock this iPhone and try again.")
         case .deviceBusy: fail("End any other phone control session, then try again.")
-        case .secureConnectionFailed where phoneCheck == .firstFrame && connectionSource == .saved:
-            fail("SkyPhone found your paired iPhone but couldn’t open a secure screen connection. Keep it unlocked with Wi-Fi on and tap Try again.")
+        case .secureConnectionFailed where phoneCheck == .firstFrame:
+            fail("Your pairing is saved. SkyPhone connected but couldn’t receive the first screen image. Keep this iPhone unlocked with Wi-Fi on and tap Try again.")
+        case .secureConnectionFailed where phoneCheck == .connection:
+            fail("Your pairing is saved. SkyPhone found this iPhone but couldn’t open a secure connection. Keep Wi-Fi on, unlock this iPhone and tap Try again.")
         case .developerImageUnavailable,.developerImageIncompatible:
             fail("Your pairing is saved. Reopen Phone control and tap Reconnect to check this iPhone’s developer image.")
         case .needsPairing,.pairingTimedOut,.pairingRejected,.incorrectPairingCode,.corruptPairingRecord,.peerAuthenticationFailed:

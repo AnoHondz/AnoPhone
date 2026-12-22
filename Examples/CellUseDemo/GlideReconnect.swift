@@ -231,6 +231,13 @@ enum PreparationStep: UInt8 {
         }
         // Never reconnect from the previous browser's cached reachable snapshot.
         var retrySnapshot: Int?
+        var retryStage: PhoneCheck?
+        // Newly paired devices have also committed M6 before reaching this path.
+        // Preserve historical event names for saved first-frame recoveries.
+        func retryEvent(_ stage: PhoneCheck, recovered: Bool) -> String {
+            let gate = stage == .connection ? "connection" : "firstFrame"
+            return (savedPairing ? "" : "newPairing_") + gate + (recovered ? "Recovered" : "SecureRetry")
+        }
         var requested = false
         var previous: PreparationStep?
         var buffer = [UInt8]()
@@ -271,11 +278,21 @@ enum PreparationStep: UInt8 {
                 if hasSession || (!preparingImage && connecting) { report(pendingPhoneCheck) }
             }
             if requested && readyToStream {
-                if retrySnapshot != nil { SkyPhoneAnalytics.discovery("firstFrameRecovered", restarted: true) }
+                if let retryStage { SkyPhoneAnalytics.discovery(retryEvent(retryStage, recovered: true), restarted: true) }
                 outcome = .success
                 UserDefaults.standard.set(selected.id.rawValue,forKey:"glide.lastPhone")
                 UserDefaults.standard.set(true,forKey:"glide.connectedOnce")
                 return
+            }
+            if !requested, retrySnapshot != nil {
+                // A rejection can arrive with the fresh availability snapshot.
+                // Check before opening a second transport, even for reachable IDs.
+                if let (sequence, result) = await verification(for: id), sequence > baseline,
+                   result == "rejected" { throw blocked(.verificationRejected) }
+                try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else { break }
+                guard localConnection.status == .connected else { throw blocked(.vpnDisconnected) }
+                guard !backgrounded else { throw GlideReconnectError.unavailable }
             }
             if !requested, !backgrounded, canStart, discoveryActive,
                retrySnapshot.map({ discoverySnapshots > $0 }) ?? true,
@@ -306,12 +323,13 @@ enum PreparationStep: UInt8 {
                 if lastFailure == .peerAuthenticationFailed || lastFailure == .pairingRejected {
                     throw blocked(.verificationRejected)
                 }
-                // A transient secure transport failure after opening a saved
-                // session can leave a stale endpoint. Wait for disconnect to
+                // A secure transport failure can arrive during connect or before
+                // the first frame, even immediately after a save. Wait for teardown to
                 // finish, then rebuild discovery once, retaining the same ID,
                 // vault and absolute deadline. Never retry an auth rejection.
-                guard savedPairing, !preparingImage, retrySnapshot == nil,
-                      lastCheck == .firstFrame, lastFailure == .secureConnectionFailed,
+                guard !preparingImage, retrySnapshot == nil, let failedStage = lastCheck,
+                      failedStage == .connection || failedStage == .firstFrame,
+                      lastFailure == .secureConnectionFailed,
                       !backgrounded, localConnection.status == .connected else {
                     throw GlideReconnectError.unavailable
                 }
@@ -324,7 +342,8 @@ enum PreparationStep: UInt8 {
                     guard canStart, !backgrounded, discoveryActive, ContinuousClock.now < deadline else {
                         throw GlideReconnectError.unavailable
                     }
-                    SkyPhoneAnalytics.discovery("firstFrameSecureRetry", restarted: true)
+                    retryStage = failedStage
+                    SkyPhoneAnalytics.discovery(retryEvent(failedStage, recovered: false), restarted: true)
                     restarted = true
                     retrySnapshot = discoverySnapshots
                     requested = false
