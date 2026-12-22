@@ -89,6 +89,32 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
     }
 }
 
+@MainActor final class FakeBrowser: LoginBrowser {
+    enum Mode { case cancel, interrupt, unavailable, success }
+    let mode: Mode
+    var closed = 0
+    var opened = 0
+    var onClose: (@MainActor (Bool) -> Void)?
+    var deliver: ((URL) -> Void)?
+    init(_ mode: Mode) { self.mode = mode }
+    func open(_ url: URL, onClose: @escaping @MainActor (Bool) -> Void) -> Bool {
+        opened += 1
+        self.onClose = onClose
+        switch mode {
+        case .cancel: onClose(true)
+        case .interrupt: onClose(false)
+        case .unavailable: return false
+        case .success: deliver?(url)
+        }
+        return true
+    }
+    func close() {
+        closed += 1
+        // Model the cancellation emitted when dismissing a successful session.
+        onClose?(true)
+    }
+}
+
 @main struct Check {
     @MainActor static func main() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -267,6 +293,39 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         precondition(!ChatGPTReachability.possibleConflict(before:.unknown,after:.unreachable))
         precondition(!ChatGPTReachability.possibleConflict(before:.reachable,after:.reachable))
         precondition(!ChatGPTReachability.possibleConflict(before:.reachable,after:.unknown))
+        for mode in [FakeBrowser.Mode.cancel, .interrupt, .unavailable] {
+            let presenter = FakeBrowser(mode)
+            let attempt = try BrowserLogin()
+            let fallback = AsyncStream<Void>.makeStream()
+            var fallbackCount = 0
+            let job = Task {
+                try await attempt.authorize(client:"fixture", browser:presenter) { url in
+                    precondition(url.host == "auth.openai.com")
+                    fallbackCount += 1
+                    fallback.continuation.yield(())
+                }
+            }
+            let deadline = Task {
+                try await Task.sleep(for: .seconds(8))
+                fatalError("Login lifecycle timed out")
+            }
+            if mode == .unavailable {
+                for await _ in fallback.stream { job.cancel(); break }
+            }
+            defer { deadline.cancel(); fallback.continuation.finish() }
+            do {
+                _ = try await job.value
+                fatalError("Unexpected login")
+            } catch is CancellationError {
+                precondition(mode != .interrupt)
+            } catch {
+                precondition(mode == .interrupt && error is GlideError)
+            }
+            precondition(fallbackCount == (mode == .unavailable ? 1 : 0))
+            precondition(presenter.opened == 1 && presenter.closed == 1)
+            try await Task.sleep(for:.milliseconds(100))
+        }
+
         let session = try BrowserLogin()
         let url = session.authorizeURL(client:"fixture")
         let fields = URLComponents(url:url,resolvingAgainstBaseURL:false)!.queryItems!
@@ -279,7 +338,9 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             try await Task.sleep(for:.seconds(8))
             fatalError("Loopback timed out")
         }
-        let grant = try await session.wait {
+        let presenter = FakeBrowser(.success)
+        presenter.deliver = { opened in
+            precondition(URLComponents(url:opened,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="state"})?.value == state)
             Task {
                 for (token,code) in [("unrelated","wrong"),(state,"fixture")] {
                     let callback = URL(string:BrowserLogin.redirect+"?state="+token+"&code="+code)!
@@ -287,7 +348,11 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                 }
             }
         }
+        let grant = try await session.authorize(client:"fixture", browser:presenter) { _ in
+            fatalError("Unexpected second browser")
+        }
         watchdog.cancel()
+        precondition(presenter.closed == 1 && presenter.opened == 1)
         precondition(grant == "fixture")
         print("Browser sign-in loopback and state checks passed")
 

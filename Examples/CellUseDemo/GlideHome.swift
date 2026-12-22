@@ -620,12 +620,13 @@ struct GlideHome: View {
                     SkyPhoneAnalytics.gate(.login, codeLogin:usingCode)
                     do {
                         if usingCode { try await account.login() }
-                        else { try await account.browserLogin() }
+                        else { try await account.browserLogin(browser: SharedBrowser.current()) }
                         SkyPhoneAnalytics.gate(.signedIn, codeLogin:usingCode)
                         await checkAccess(usingCode ? .code : .browser)
                     } catch {
-                        SkyPhoneAnalytics.gate(.blocked, reason:Task.isCancelled ? .signInCancelled : .signInFailed, codeLogin:usingCode)
-                        if !Task.isCancelled { problem = error.localizedDescription }
+                        let cancelled = Task.isCancelled || error is CancellationError
+                        SkyPhoneAnalytics.gate(.blocked, reason:cancelled ? .signInCancelled : .signInFailed, codeLogin:usingCode)
+                        if !cancelled { problem = error.localizedDescription }
                     }
                 }
             }

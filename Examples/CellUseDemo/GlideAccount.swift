@@ -245,14 +245,13 @@ struct SessionVault: SessionStorage {
     }
 
     private(set) var browserURL: URL?
-    func browserLogin() async throws {
+    func browserLogin(browser: (any LoginBrowser)? = nil) async throws {
         guard !busy else { return }
         busy = true
         defer { busy = false; browserURL = nil }
         let session = try BrowserLogin()
-        let grant = try await session.wait { [weak self] in
-            guard let self else { return }
-            self.browserURL = session.authorizeURL(client:self.client)
+        let grant = try await session.authorize(client: client, browser: browser) { [weak self] url in
+            self?.browserURL = url
         }
         browserURL = nil
         try await exchange(grant,verifier:session.verifier,redirect:BrowserLogin.redirect)
