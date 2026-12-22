@@ -226,9 +226,13 @@ async fn read_live_geometry(
     Ok((display, state))
 }
 
+fn repair_blocked(input_suspended: bool, startup_repair: bool) -> bool {
+    input_suspended && !startup_repair
+}
+
 fn resolve_live_geometry(
     read: Result<ProbeGeometry, (GeometryReader, PublicFailure)>,
-    input_suspended: bool,
+    repair_blocked: bool,
     previous: &OrientationState,
 ) -> Result<(ProbeDisplay, OrientationState, Option<GeometryReader>), PublicFailure> {
     match read {
@@ -236,10 +240,10 @@ fn resolve_live_geometry(
             let after = display.orient(state);
             Ok((display, after, None))
         }
-        // Only one repair after a published good frame. Unavailable discards
+        // Caller gates startup and live repair separately. Unavailable discards
         // this screenshot and routes through the normal suspension/cleanup
         // path. The next poll cannot capture, so it only seeds fresh geometry.
-        Err((reader, failure)) if failure.retryable && !input_suspended =>
+        Err((reader, failure)) if failure.retryable && !repair_blocked =>
             Ok((ProbeDisplay::Unavailable, previous.clone(), Some(reader))),
         Err((_, failure)) => Err(failure),
     }
@@ -268,7 +272,7 @@ async fn run_png_input_probe(
     let keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
         universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut screen = open_screenshot_service(readiness, adapter, handshake).await?;
+    let mut screen = None;
     let supports_display_info = handshake.services.get(DISPLAY_INFO_SERVICE).is_some_and(|service|
         service.features.as_ref().is_none_or(|features| features.iter().any(|feature| feature == DISPLAY_INFO_FEATURE)));
     let mut display_info = if supports_display_info {
@@ -277,9 +281,42 @@ async fn run_png_input_probe(
     } else {
         None
     };
-    let mut display = read_probe_display(&mut display_info).await?;
-    let mut previous_orientation = display.orient(stage(INPUT_TIMEOUT, orientation_state_failed(),
-        orientation.current_orientation()).await?);
+    // LINK-01: allow one transient reader failure before the first valid frame.
+    // Never enable input from an inferred display or stale orientation.
+    let mut startup_repair = true;
+    let (mut display, initial_state) = loop {
+        let read = tokio::select! {
+            biased;
+            _ = cancellation.changed() => return Ok(()),
+            read = read_live_geometry(&mut display_info, &mut orientation) => read,
+        };
+        match read {
+            Ok(pair) => break pair,
+            Err((reader, failure)) if startup_repair && failure.retryable => {
+                startup_repair = false;
+                let repair = async {
+                    match reader {
+                        GeometryReader::Display => {
+                            display_info = Some(stage(Duration::from_secs(2), probe_display_info_failed(),
+                                ProbeDisplayInfoClient::connect_rsd(adapter, handshake)).await?);
+                        }
+                        GeometryReader::Orientation => {
+                            orientation = stage(Duration::from_secs(2), orientation_service_connection_failed(),
+                                OrientationServiceClient::connect_rsd(adapter, handshake)).await?;
+                        }
+                    }
+                    Ok::<(), PublicFailure>(())
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancellation.changed() => return Ok(()),
+                    result = repair => result?,
+                }
+            }
+            Err((_, failure)) => return Err(failure),
+        }
+    };
+    let mut previous_orientation = display.orient(initial_state);
     let mut touch = open_probe_touch(&mut universal_hid, &display).await?;
     let mut input_suspended = true;
     let mut cleanup = InputCleanupState::default();
@@ -317,10 +354,14 @@ async fn run_png_input_probe(
                 return Ok(None);
             }
             let attempt = async {
-                if reopen {
-                    screen = open_screenshot_service(readiness, adapter, handshake).await?;
+                // LINK-01: include first open in the cancellable capture budget.
+                // Drop a failed channel before requesting another from the phone.
+                if reopen { drop(screen.take()); }
+                if screen.is_none() {
+                    screen = Some(open_screenshot_service(readiness, adapter, handshake).await?);
                 }
-                read_screenshot(&mut screen, display_id.as_deref()).await.map(Some)
+                let client = screen.as_mut().ok_or_else(screenshot_service_connection_failed)?;
+                read_screenshot(client, display_id.as_deref()).await.map(Some)
             };
             tokio::time::timeout(Duration::from_secs(2), attempt).await
                 .unwrap_or_else(|_| Err(screenshot_service_connection_failed()))
@@ -371,11 +412,12 @@ async fn run_png_input_probe(
                         read = read_live_geometry(&mut display_info, &mut orientation) => read,
                     };
                     let (next_display, after, repair) = match resolve_live_geometry(
-                        read, input_suspended, &previous_orientation,
+                        read, repair_blocked(input_suspended, startup_repair), &previous_orientation,
                     ) {
                         Ok(value) => value,
                         Err(failure) => break 'probe Err(failure),
                     };
+                    if repair.is_some() { startup_repair = false; }
                     reopen_geometry = repair;
                     next_capture = tokio::time::Instant::now() + Duration::from_millis(65);
                     let display_changed = display != next_display;
@@ -399,6 +441,7 @@ async fn run_png_input_probe(
                         if let Err(failure) = publish_probe_screenshot(emitter, screenshot, dimensions, &after) {
                             break 'probe Err(failure);
                         }
+                        startup_repair = false;
                         if input_suspended {
                             controls.enable_input();
                             if let Err(failure) = emitter.input_ready() {
@@ -489,6 +532,23 @@ fn png_input_command_allowed(command: &ControlCommand) -> bool {
 #[cfg(test)]
 mod png_input_tests {
     use super::*;
+    #[test]
+    fn first_frame_geometry_retry_never_publishes_an_unverified_display() {
+        let baseline = OrientationState { orientation: Orientation::Portrait,
+            non_flat_orientation: Orientation::Portrait, locked: false };
+        for (reader, failure) in [(GeometryReader::Display, probe_display_info_failed()),
+                                  (GeometryReader::Orientation, orientation_state_failed())] {
+            let retry = |suspended, available, error| resolve_live_geometry(
+                Err((reader, error)), repair_blocked(suspended, available), &baseline);
+            let (display, _, reopen) = retry(true, true, failure).unwrap();
+            assert_eq!(display, ProbeDisplay::Unavailable);
+            assert_eq!(reopen, Some(reader));
+            assert!(retry(true, false, failure).is_err());
+            assert!(retry(false, false, failure).is_ok());
+            assert!(retry(true, true, PublicFailure { retryable: false, ..failure }).is_err());
+        }
+    }
+
     #[test]
     fn capture_retry_is_bounded_and_skips_permanent_failures() {
         let busy = screenshot_service_connection_failed();
@@ -595,7 +655,7 @@ mod png_input_tests {
                 Err((reader, failure)), false, &portrait).unwrap();
             assert_eq!(display, ProbeDisplay::Unavailable);
             assert_eq!(repair, Some(reader));
-            // Neither a second failure during recovery nor a startup failure retries.
+            // No second repair while waiting for a valid baseline.
             assert!(resolve_live_geometry(Err((reader, failure)), true, &previous).is_err());
             assert!(resolve_live_geometry(Err((reader, PublicFailure { retryable: false, ..failure })),
                 false, &previous).is_err());
