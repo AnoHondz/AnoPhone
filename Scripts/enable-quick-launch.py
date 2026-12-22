@@ -12,7 +12,12 @@ insert = """    let mut next_capture = tokio::time::Instant::now();
     let launches = quick_launch::serve(adapter.clone(), handshake.clone());
     tokio::pin!(launches);
     let result = 'probe: loop {"""
-select = "                _ = cancellation.changed() => break 'probe Ok(()),"
+# Only the control loop services app launches. Geometry repair also watches cancellation.
+select = """        tokio::pin!(capture);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancellation.changed() => break 'probe Ok(()),"""
 if text.count(anchor) != 1 or text.count(select) != 1:
     raise SystemExit('Unexpected screenshot loop')
 text = text.replace(anchor, insert).replace(select, select + """
