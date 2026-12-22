@@ -5,13 +5,48 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # Exercise the actual local check cleanup with deterministic route ownership.
+cat > "$tmp/ready.swift" <<'SWIFT'
+import Foundation
+enum Phase { case active, inactive }
+enum Stage { case finding, ready }
+enum Step { case ready }
+enum Event { case step(Step) }
+struct Setup {
+    var firstSetup = true, returning = false
+    var phase = Phase.active
+    var stage = Stage.finding
+    var onFirstReady: (() -> Void)?
+    var journey: Setup { self }
+    func record(_ event: Event) {}
+SWIFT
+sed -n '/^    private func finishReady() {/,/^    }$/p' Examples/CellUseDemo/PhoneSetup.swift | sed 's/private func/mutating func/' >> "$tmp/ready.swift"
+cat >> "$tmp/ready.swift" <<'SWIFT'
+}
+var runs = 0
+for first in [false, true] {
+    for phase in [Phase.inactive, .active] {
+        var setup = Setup(firstSetup:first, phase:phase, onFirstReady:{ runs += 1 })
+        setup.finishReady()
+        setup.finishReady()
+        precondition(setup.returning && setup.stage == .ready)
+        precondition(runs == (first && phase == .active ? 1 : 0))
+    }
+}
+SWIFT
+swift "$tmp/ready.swift"
 cat > "$tmp/check.swift" <<'SWIFT'
 import Foundation
-enum SkyPhoneAnalytics { static func tapCheck(_ outcome: String) {} }
+@MainActor enum SkyPhoneAnalytics {
+    static var setupEvents: [String] = []
+    static func tapCheck(_ outcome: String, onboarding: Bool) {
+        if onboarding { setupEvents.append(outcome) }
+    }
+}
 @MainActor final class Fixture {
     enum Phase { case active }
     var phase = Phase.active
     var running = true, passed = false, interrupted = false, status = ""
+    var finishSetup: ((Bool) -> Void)?
     var target = 0
     var model: Fixture { self }
     var localConnection: Fixture { self }
@@ -30,7 +65,8 @@ enum SkyPhoneAnalytics { static func tapCheck(_ outcome: String) {} }
         guard await confirmSwitch() else { throw CancellationError() }
         if startsProfile { manualStartGeneration += 1 }
     }
-    func runSelfTap(target: Int) {}
+    var taps = 0
+    func runSelfTap(target: Int) { taps += 1 }
     func cancelSelfTap() {}
     func stop() async { stopped = true }
     func clearVPNWarning() {}
@@ -47,6 +83,21 @@ enum SkyPhoneAnalytics { static func tapCheck(_ outcome: String) {} }
                 precondition(f.disconnected == (fresh && !success))
             }
         }
+        precondition(SkyPhoneAnalytics.setupEvents.isEmpty)
+        let setup = Fixture()
+        setup.finishSetup = { _ in fatalError("A local check must not request a session") }
+        await setup.check()
+        precondition(setup.taps == 1 && !setup.passed && !setup.disconnected)
+        setup.running = true
+        setup.selfTapPassed = true
+        await setup.check()
+        precondition(setup.taps == 2 && setup.passed && !setup.disconnected)
+        let interrupted = Fixture()
+        interrupted.finishSetup = setup.finishSetup
+        interrupted.interrupted = true
+        await interrupted.check()
+        precondition(interrupted.taps == 0 && !interrupted.passed)
+        precondition(SkyPhoneAnalytics.setupEvents == ["started","failed","started","verified","started","interrupted"])
         let cancel = Fixture()
         cancel.cancelled = true
         await cancel.check()

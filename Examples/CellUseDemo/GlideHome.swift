@@ -39,7 +39,8 @@ struct GlideHome: View {
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
     @State private var setup = false
     @State private var localTest = false
-    @State private var finishingSetup = false
+    @State private var testingSetup = false
+    @State private var startAfterSetup = false
     private var choosingLogin: Bool { !account.signedIn && !account.busy }
     private var connectedBeforeSetup: Bool {
         account.signedIn && !canStart && account.availability == .available && !account.checkingAccess &&
@@ -648,12 +649,24 @@ struct GlideHome: View {
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
         .sheet(isPresented:$localTest) { PhoneTapCheck(model:model) }
-        .sheet(isPresented:$setup,onDismiss:{ finishingSetup = false }) {
-            NavigationStack {
-                if finishingSetup {
-                    NotificationSetup { setup = false }
-                } else {
-                    PhoneSetup(model:model,continueToNotifications:account.signedIn ? { finishingSetup = true } : nil)
+        .sheet(isPresented:$setup,onDismiss:{
+            testingSetup = false
+            defer { startAfterSetup = false }
+            // Only the explicit Start session button grants sharing consent.
+            guard startAfterSetup, phase == .active, !showVPNWarning, !account.busy,
+                  !account.checkingAccess, account.availability != .unavailable else { return }
+            startSession()
+        }) {
+            if testingSetup {
+                PhoneTapCheck(model:model, finishSetup: { start in
+                    startAfterSetup = start
+                    setup = false
+                })
+            } else {
+                NavigationStack {
+                    PhoneSetup(model:model, onFirstReady: {
+                        if setup && account.signedIn && !live.active { testingSetup = true }
+                    })
                 }
             }
         }
@@ -1156,6 +1169,8 @@ private struct RunEventRow: View {
 private struct PhoneTapCheck: View {
     @State private var vpnChoice = VPNChoice(.tap)
     let model: ProbeModel
+    var finishSetup: ((Bool) -> Void)? = nil
+    @State private var attempted = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var target = ProbeTargetControl()
@@ -1168,6 +1183,45 @@ private struct PhoneTapCheck: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                if let finishSetup {
+                    SetupTapPanel(running: running || !attempted, passed: passed, challenge: model.challenge,
+                                  status: status, target: target, activated: {
+                        if running { model.testTargetActivated() }
+                    }, retry: {
+                        passed = false
+                        interrupted = false
+                        running = true
+                    }, finish: {
+                        if !passed { SkyPhoneAnalytics.tapCheck("skipped", onboarding:true) }
+                        finishSetup(passed)
+                    })
+                    .toolbar { Button("Close") { finishSetup(false) }.disabled(running) }
+                    .onAppear {
+                        guard !attempted else { return }
+                        attempted = true
+                        running = true
+                    }
+                } else {
+                    settingsPanel
+                }
+            }
+            .inlineVPNChoice(vpnChoice)
+        }
+        .interactiveDismissDisabled(running)
+        .onChange(of: phase) { _, next in
+            if running && next != .active {
+                interrupted = true
+                model.cancelSelfTap()
+            }
+        }
+        .onDisappear { if running { model.cancelSelfTap() } }
+        .task(id: running) {
+            if running { await check() }
+        }
+    }
+
+    private var settingsPanel: some View {
             ScrollView {
                 VStack(spacing: 20) {
                     ProbeTargetButton(control: target, activated: passed, usesBloom: true) {
@@ -1237,19 +1291,6 @@ private struct PhoneTapCheck: View {
             .navigationTitle("Test phone control")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.disabled(running) }
-            .inlineVPNChoice(vpnChoice)
-        }
-        .interactiveDismissDisabled(running)
-        .onChange(of: phase) { _, next in
-            if running && next != .active {
-                interrupted = true
-                model.cancelSelfTap()
-            }
-        }
-        .onDisappear { if running { model.cancelSelfTap() } }
-        .task(id: running) {
-            if running { await check() }
-        }
     }
 
     private func check() async {
@@ -1258,11 +1299,16 @@ private struct PhoneTapCheck: View {
             status = "Finish the current session before testing."
             return
         }
-        SkyPhoneAnalytics.tapCheck("started")
-        defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed")) }
+        SkyPhoneAnalytics.tapCheck("started", onboarding: finishSetup != nil)
+        defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed"), onboarding: finishSetup != nil) }
         let previousStart = model.localConnection.manualStartGeneration
         status = "Connecting to this iPhone…"
         do {
+            if finishSetup != nil {
+                // Do not read the outgoing setup screen during the sheet transition.
+                try await Task.sleep(for: .milliseconds(350))
+                guard !interrupted, phase == .active else { throw CancellationError() }
+            }
             try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
             try Task.checkCancellation()
             // The first frame can predate the new connection’s marker.
@@ -1277,7 +1323,7 @@ private struct PhoneTapCheck: View {
             for _ in 0..<120 where model.testing && !interrupted {
                 try await Task.sleep(for: .milliseconds(50))
             }
-            if interrupted { throw CancellationError() }
+            if interrupted || Task.isCancelled { throw CancellationError() }
             if model.testing {
                 status = "The check timed out. No tap was verified."
             } else if model.selfTapPassed {

@@ -5,13 +5,12 @@ import DeviceHubCore
 import NetworkExtension
 import Network
 import UIKit
-import UserNotifications
 
 struct PhoneSetup: View {
     @Bindable var model: ProbeModel
     @State private var vpnChoice = VPNChoice(.setup)
-    var continueToNotifications: (() -> Void)? = nil
-    @State private var offerNotifications = false
+    var onFirstReady: (() -> Void)? = nil
+    @State private var firstSetup = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("glide.connectedOnce") private var returning = false
@@ -284,16 +283,13 @@ struct PhoneSetup: View {
             if !showModeHelp && !tools && !showingFeedback { journey.record(.exited) }
             if stage == .reveal { endDiscovery() }
         }
-        .task {
-            guard continueToNotifications != nil, !returning, SessionNotifications.preferred else { return }
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            offerNotifications = settings.authorizationStatus == .notDetermined
-        }
         .onAppear {
+            // The transport writes connectedOnce before waitForPhone returns.
+            firstSetup = !returning
             journey.start(returning:returning)
             guard stage == .welcome else { return }
             guard !modeDisabled else { return }
-            if model.phoneReady { journey.record(.step(.ready)); stage = .ready }
+            if model.phoneReady { finishReady() }
             else if model.localConnection.status == .connected && model.initialized && !model.hasSession {
                 if model.devices.isEmpty { showUnpairedSetup() }
                 else if model.devices.count > 1 || (UserDefaults.standard.string(forKey:"glide.lastPhone").map { saved in
@@ -550,11 +546,7 @@ struct PhoneSetup: View {
                 retryWaitingPairing()
             }
         case .ready:
-            if offerNotifications, let continueToNotifications {
-                primary("Continue", action:continueToNotifications)
-            } else {
-                primary("Done") { dismiss() }
-            }
+            primary("Done") { dismiss() }
         case .failed:
             if let phone = missingImage {
                 primary(preparationStep == nil ? "Prepare iPhone" : "Retry preparation") {
@@ -927,6 +919,16 @@ struct PhoneSetup: View {
         }
     }
 
+    private func finishReady() {
+        journey.record(.step(.ready))
+        returning = true
+        stage = .ready
+        if firstSetup && phase == .active && !Task.isCancelled {
+            firstSetup = false
+            onFirstReady?()
+        }
+    }
+
     private func find(_ selected: DeviceSummary, prepareImage: Bool = false, justPaired: Bool = false) async {
         preparationStep = nil
         missingImage = nil
@@ -955,9 +957,7 @@ struct PhoneSetup: View {
             }
             guard !Task.isCancelled else { return }
             if justPaired { model.pairingAdvanced(.ready) }
-            journey.record(.step(.ready))
-            returning = true
-            stage = .ready
+            finishReady()
             return
         } catch let issue as DiscoveryIssue {
             guard !Task.isCancelled else { return }
