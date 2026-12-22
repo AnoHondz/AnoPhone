@@ -68,3 +68,29 @@ import Testing
     #expect(!text.contains("screenshot"))
     #expect(!text.contains("privateKey"))
 }
+
+@Test func tapRequiresBothEventsInEitherOrder() {
+    var early = TapVerification(issued: 10)
+    early.observeActivation(at: 10.1)
+    #expect(!early.verified)
+    early.acknowledge(at: 10.2)
+    #expect(early.verified)
+
+    var late = TapVerification(issued: 10)
+    late.acknowledge(at: 10.1)
+    #expect(!late.verified)
+    late.observeActivation(at: 10.2)
+    #expect(late.verified)
+}
+
+@Test func tapRejectsEventsOutsideAttempt() {
+    var tap = TapVerification(issued: 10)
+    tap.observeActivation(at: 9)
+    tap.observeActivation(at: 13.01)
+    tap.acknowledge(at: 11)
+    #expect(!tap.verified)
+    tap = TapVerification(issued: 20)
+    tap.observeActivation(at: 21)
+    tap.acknowledge(at: 23.01)
+    #expect(!tap.verified)
+}

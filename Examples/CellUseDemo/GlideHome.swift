@@ -1,3 +1,4 @@
+import NetworkExtension
 import SwiftUI
 import UserNotifications
 import SafariServices
@@ -690,31 +691,17 @@ private struct SkydiveSettings: View {
     let live: GlideLive
     @Environment(\.dismiss) private var dismiss
     @AppStorage("skydive.shareConsent.v2") private var shortcutConsent = false
-    @State private var checkingPhone = false
-    @State private var screenCheck = ""
     @State private var confirmSignOut = false
     @State private var enteringReviewCode = false
     @State private var incorrectReviewCode = false
     @State private var reviewCode = ""
     private let configuredReviewCode = Bundle.main.object(forInfoDictionaryKey: "SkyPhoneReviewCode") as? String ?? ""
 
-    private func runPhoneCheck() async {
-        defer { checkingPhone = false }
-        screenCheck = "Checking screen capture…"
-        do {
-            try await model.restorePhone()
-            try Task.checkCancellation()
-            screenCheck = "Screen capture is working."
-        } catch {
-            screenCheck = "Couldn’t connect. Check Phone control and try again."
-        }
-        if !model.closing && (model.hasSession || model.connecting) { await model.stop() }
-    }
     @State private var logoutError = false
     @State private var destination: Destination?
     @AppStorage("glide.connectedOnce") private var returning = false
     private enum Destination: String, Identifiable {
-        case phone, usage, reviewerDemo
+        case phone, usage, reviewerDemo, tapCheck
         var id: String { rawValue }
     }
 
@@ -788,26 +775,15 @@ private struct SkydiveSettings: View {
                         settingLabel("Test microphone", icon: "mic.fill", color: .pink)
                     }
                     .disabled(live.active)
-                    Button { checkingPhone = true } label: {
-                        HStack {
-                            settingLabel("Test phone control", icon: "iphone.gen3.radiowaves.left.and.right", color: .blue)
-                            if checkingPhone {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "play.fill").font(.footnote).foregroundStyle(.blue)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                    Button { destination = .tapCheck } label: {
+                        settingLabel("Test phone control", icon: "iphone.gen3.radiowaves.left.and.right", color: .blue, disclosure: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(live.active)
-                    if !screenCheck.isEmpty {
-                        Label(screenCheck,systemImage:"iphone").font(.subheadline)
-                    }
                 } header: {
                     Text("Device checks")
                 } footer: {
-                    Text("Test phone control checks screen capture over the local VPN without starting a ChatGPT session.")
+                    Text("Test screen capture and one tap inside SkyPhone over the local VPN. No ChatGPT session is started.")
                 }
                 if account.signedIn {
                     if shortcutConsent {
@@ -870,16 +846,14 @@ private struct SkydiveSettings: View {
                     .background(Color(uiColor: .systemGroupedBackground))
                     .ignoresSafeArea()
             }
-            .disabled(checkingPhone)
-            .interactiveDismissDisabled(checkingPhone)
-            .task(id:checkingPhone) { if checkingPhone { await runPhoneCheck() } }
             .navigationTitle("Settings")
-            .toolbar { Button("Done") { dismiss() }.disabled(checkingPhone) }
+            .toolbar { Button("Done") { dismiss() } }
             .sheet(item:$destination) { item in
                 switch item {
                 case .phone: NavigationStack { PhoneSetup(model:model) }
                 case .usage: RunDetails(diagnostics:live.diagnostics,account:account)
                 case .reviewerDemo: ReviewerDemo(model:model)
+                case .tapCheck: PhoneTapCheck(model: model)
                 }
             }
             .alert("Enter review code",isPresented:$enteringReviewCode) {
@@ -1103,5 +1077,98 @@ private struct RunEventRow: View {
                 if let delay = action.queueMs, delay > 0 { Text("Queued for \(delay) ms") }
             }
         }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct PhoneTapCheck: View {
+    let model: ProbeModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var target = ProbeTargetControl()
+    @State private var running = false
+    @State private var passed = false
+    @State private var status = ""
+    @State private var interrupted = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    Text("Keep your iPhone upright. SkyPhone will check the code below on your screen and tap the target once. Keep your hands off the target.")
+                    Text(model.challenge)
+                        .font(.system(size: 30, weight: .bold, design: .monospaced))
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                    ProbeTargetButton(control: target, activated: passed) {
+                        if running { model.testTargetActivated() }
+                    }.frame(height: 54)
+                    Button("Test one tap") {
+                        passed = false
+                        interrupted = false
+                        running = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(running || phase != .active)
+                    Text(status).accessibilityIdentifier("settings.tapResult")
+                    Text("Screen capture stays on this iPhone. This check uses the local VPN and doesn’t start a ChatGPT session.")
+                        .foregroundStyle(.secondary).font(.footnote)
+                }.padding(24).multilineTextAlignment(.center)
+            }
+            .navigationTitle("Test phone control")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() }.disabled(running) }
+        }
+        .interactiveDismissDisabled(running)
+        .onChange(of: phase) { _, next in
+            if running && next != .active {
+                interrupted = true
+                model.cancelSelfTap()
+            }
+        }
+        .onDisappear { if running { model.cancelSelfTap() } }
+        .task(id: running) {
+            if running { await check() }
+        }
+    }
+
+    private func check() async {
+        defer { running = false }
+        guard !model.testing, !model.pairing, !model.closing, model.agentRun?.active != true else {
+            status = "Finish the current session before testing."
+            return
+        }
+        let keepVPN = model.localConnection.status == .connected
+        status = "Connecting to this iPhone…"
+        do {
+            try await model.restorePhone()
+            try Task.checkCancellation()
+            // The first frame can predate the new connection’s marker.
+            let start = Date()
+            for _ in 0..<40 {
+                if interrupted || (model.latestFrame?.metadata.receivedAt ?? .distantPast) > start { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard !interrupted, phase == .active, !Task.isCancelled else { throw CancellationError() }
+            status = "Checking screen and touch…"
+            model.runSelfTap(target: target)
+            for _ in 0..<120 where model.testing && !interrupted {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if interrupted { throw CancellationError() }
+            if model.testing {
+                status = "The check timed out. No tap was verified."
+            } else if model.selfTapPassed {
+                passed = true
+                status = "Screen and touch verified inside SkyPhone. Other apps haven’t been tested."
+            } else {
+                status = model.lastSelfTapBlocker == nil ? "Couldn’t verify a tap. Try again." : model.message
+            }
+        } catch is CancellationError {
+            status = "Check interrupted. Keep SkyPhone open and try again."
+        } catch {
+            status = "Couldn’t connect. Check Phone control and try again."
+        }
+        model.cancelSelfTap()
+        if !model.closing { await model.stop() }
+        if !keepVPN { model.localConnection.disconnect() }
     }
 }
