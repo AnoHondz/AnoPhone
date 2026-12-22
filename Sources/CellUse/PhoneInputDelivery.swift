@@ -50,7 +50,7 @@ public enum PhoneInputEvent: Sendable, Equatable {
                                           phase: index == steps && !settle ? .ended : .moved))
                 }
                 if settle {
-                    try await sleep(0.05)
+                    try await sleep(0.12)
                     try check()
                     try await send(.touch(x: endX, y: endY, phase: .ended))
                 }
