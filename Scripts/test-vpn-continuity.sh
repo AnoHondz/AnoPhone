@@ -33,6 +33,7 @@ enum SkyPhoneAnalytics { static func tapCheck(_ outcome: String) {} }
     func runSelfTap(target: Int) {}
     func cancelSelfTap() {}
     func stop() async { stopped = true }
+    func clearVPNWarning() {}
     func disconnect() { disconnected = true }
 
     static func run() async {

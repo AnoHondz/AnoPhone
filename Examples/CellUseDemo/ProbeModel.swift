@@ -40,44 +40,67 @@ final class ProbeModel {
         providerBundleIdentifier: (Bundle.main.bundleIdentifier ?? "com.example.skydive") + ".tunnel")
     private(set) var possibleVPNConflict = false
     private(set) var checkingVPN = false
+    private(set) var chatGPTUnreachable = false
     @ObservationIgnored private var connectivityCheck: Task<Void,Never>?
+    @ObservationIgnored private var vpnBaseline: ChatGPTReachability.Result = .unknown
 
     func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws {
-        if localConnection.status == .connected {
-            try await localConnection.connect(displayName:"SkyPhone", confirmSwitch:confirmSwitch)
-            return
-        }
-        clearVPNWarning()
-        // Run alongside profile setup. Ignore a baseline that finishes after the
-        // tunnel starts, and never delay pairing or session startup for the probe.
-        let baseline = Task {
+        let generation = localConnection.manualStartGeneration
+        if localConnection.status != .connected { clearVPNWarning() }
+        // Baseline is best-effort. Never wait for it or mistake a late response
+        // on the new route for evidence that the old one worked.
+        let baseline = Task { @MainActor in
+            guard localConnection.status != .connected else { return }
             let result = await ChatGPTReachability.check()
-            return localConnection.status == .connected ? .unknown : result
+            guard !Task.isCancelled, generation == localConnection.manualStartGeneration,
+                  localConnection.status != .connected else { return }
+            vpnBaseline = result
         }
         defer { baseline.cancel() }
         try await localConnection.connect(displayName:"SkyPhone", confirmSwitch:confirmSwitch)
         try Task.checkCancellation()
-        baseline.cancel()
-        guard await baseline.value == .reachable else { return }
-        try Task.checkCancellation()
-        checkVPNReachability()
+        guard generation != localConnection.manualStartGeneration else {
+            if localConnection.usingExistingRoute { clearVPNWarning() }
+            return
+        }
+        checkVPNReachability(recheck: false)
     }
 
-    func checkVPNReachability() {
+    func checkVPNReachability(recheck: Bool = true) {
+        guard localConnection.status == .connected, !localConnection.usingExistingRoute else {
+            clearVPNWarning()
+            return
+        }
         connectivityCheck?.cancel()
+        let generation = localConnection.manualStartGeneration
+        let before = vpnBaseline
         checkingVPN = true
         connectivityCheck = Task { [weak self] in
-            let after = await ChatGPTReachability.check()
+            let after = await ChatGPTReachability.afterSwitch()
             guard let self, !Task.isCancelled else { return }
             checkingVPN = false
-            possibleVPNConflict = localConnection.status == .connected &&
-                ChatGPTReachability.possibleConflict(before:.reachable, after:after)
+            guard generation == localConnection.manualStartGeneration,
+                  localConnection.status == .connected, !localConnection.usingExistingRoute else {
+                clearVPNWarning()
+                return
+            }
+            chatGPTUnreachable = after == .unreachable
+            possibleVPNConflict = ChatGPTReachability.possibleConflict(before:before, after:after)
+            SkyPhoneAnalytics.vpnReachability(before:before, after:after, recheck:recheck)
         }
+    }
+
+    var vpnRecoveryHint: String {
+        possibleVPNConflict
+            ? "ChatGPT stopped responding after SkyPhone connected. Try another network, or disconnect SkyPhone and reconnect your usual VPN in its app."
+            : "Couldn’t reach ChatGPT. Check your network. If you need another VPN, disconnect SkyPhone and reconnect your VPN in its app."
     }
 
     func clearVPNWarning() {
         connectivityCheck?.cancel()
+        vpnBaseline = .unknown
         checkingVPN = false
+        chatGPTUnreachable = false
         possibleVPNConflict = false
     }
 

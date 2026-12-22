@@ -77,7 +77,8 @@ struct GlideHome: View {
     }
 
     private var showVPNWarning: Bool {
-        model.possibleVPNConflict && !account.needsAccessDecision && account.signedIn && !account.skydiveAccessDenied &&
+        model.chatGPTUnreachable && !account.needsAccessDecision && !account.skydiveAccessDenied &&
+        !account.checkingAccess && !needsInitialCheck &&
         !live.active && !account.busy && reconnect == nil && canStart && problem.isEmpty
     }
 
@@ -112,16 +113,17 @@ struct GlideHome: View {
         }
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
+        if showVPNWarning { return "Check your connection" }
         if !account.signedIn { return setupFirst ? "Set up phone control" : "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
         if account.skydiveAccessDenied { return "Session declined" }
         if account.availability == .unavailable { return "Skydive unavailable" }
         if account.needsAccessDecision { return "Couldn’t verify access" }
-        if showVPNWarning { return "Check your connection" }
         return canStart ? "Ready to dive?" : "Connect this iPhone"
     }
     private var subtitle: String {
         if reconnect != nil { return "Keep your iPhone upright while SkyPhone connects." }
+        if showVPNWarning { return model.vpnRecoveryHint }
         if let issue = live.issue { return issue.hint }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
@@ -149,9 +151,6 @@ struct GlideHome: View {
         }
         if account.needsAccessDecision {
             return "Check your connection and try again. If you continue, SkyPhone will verify access when you start a session."
-        }
-        if showVPNWarning {
-            return "ChatGPT stopped responding when SkyPhone’s local VPN connected. It may have replaced another VPN. Try a network where ChatGPT works without one."
         }
         return canStart ? "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI." : "Set up screen sharing and touch control."
     }
@@ -431,10 +430,11 @@ struct GlideHome: View {
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
                     else if showVPNWarning {
-                        Button { model.checkVPNReachability() } label: {
-                            Label(model.checkingVPN ? "Checking…" : "Check again",systemImage:"arrow.clockwise")
-                                .font(.subheadline.weight(.semibold)).frame(minHeight:44)
-                        }.disabled(model.checkingVPN).padding(.top,8)
+                        VPNRecoveryActions(model:model) {
+                            model.clearVPNWarning()
+                            model.localConnection.disconnect()
+                            Task { await model.stop() }
+                        }
                     }
                     else if !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
@@ -705,7 +705,7 @@ struct GlideHome: View {
             }
             if phase == .active {
                 account.restoreIfNeeded()
-                if model.possibleVPNConflict { model.checkVPNReachability() }
+                if model.chatGPTUnreachable { model.checkVPNReachability() }
             }
             if phase == .inactive && model.pairing {
                 model.prepareForSettings()
@@ -1214,6 +1214,7 @@ private struct PhoneTapCheck: View {
         // A successful tap hands a working route to Start session. Never
         // tear down a reused route or a profile restored on cold launch.
         if !passed && model.localConnection.manualStartGeneration != previousStart {
+            model.clearVPNWarning()
             model.localConnection.disconnect()
         }
     }

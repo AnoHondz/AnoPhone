@@ -202,6 +202,12 @@ struct PhoneSetup: View {
                 if stage == .failed, let reference = journey.supportID {
                     Text("Support reference " + reference).font(.footnote).foregroundStyle(.secondary)
                 }
+                if model.chatGPTUnreachable && !busy && stage != .welcome {
+                    VStack(spacing: 6) {
+                        Text(model.vpnRecoveryHint).font(.subheadline).fixedSize(horizontal:false,vertical:true)
+                        VPNRecoveryActions(model:model, disconnect:disconnect)
+                    }.padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius:16))
+                }
                 instructions
                 if showingMode { buttons }
             }.padding(.horizontal,24).padding(.vertical,20).frame(maxWidth:.infinity)

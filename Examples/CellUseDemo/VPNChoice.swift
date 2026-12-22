@@ -186,3 +186,24 @@ struct VPNConflictScreen: View {
         }
     }
 }
+
+struct VPNRecoveryActions: View {
+    let model: ProbeModel
+    let disconnect: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button { model.checkVPNReachability() } label: {
+                Label(model.checkingVPN ? "Checking…" : "Check again", systemImage:"arrow.clockwise")
+                    .frame(minHeight:44)
+            }.disabled(model.checkingVPN)
+            Button("Disconnect SkyPhone VPN", role:.destructive) {
+                guard !model.localConnection.usingExistingRoute else {
+                    model.clearVPNWarning()
+                    return
+                }
+                disconnect()
+            }.frame(minHeight:44)
+        }.font(.subheadline.weight(.semibold))
+    }
+}

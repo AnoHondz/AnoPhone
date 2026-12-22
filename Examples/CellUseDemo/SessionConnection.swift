@@ -83,7 +83,7 @@ final class SessionConnection {
 }
 
 enum ChatGPTReachability {
-    enum Result { case reachable, unreachable, unknown }
+    enum Result: String, Sendable { case reachable, unreachable, unknown }
 
     static func isNetworkFailure(_ error: Error) -> Bool {
         guard let url = error as? URLError else { return false }
@@ -94,6 +94,8 @@ enum ChatGPTReachability {
     // A response (including 401/403) demonstrates connectivity. Never send credentials.
     static func check() async -> Result {
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 4
@@ -107,6 +109,17 @@ enum ChatGPTReachability {
         } catch {
             return isNetworkFailure(error) ? .unreachable : .unknown
         }
+    }
+
+    // A route handoff can briefly drop packets. Only warn on two transport
+    // failures, never on an HTTP status, cancelled task or indeterminate probe.
+    static func afterSwitch(probe: @Sendable () async -> Result = { await check() }) async -> Result {
+        guard !Task.isCancelled else { return .unknown }
+        let first = await probe()
+        guard first == .unreachable else { return first }
+        do { try await Task.sleep(for: .milliseconds(600)) }
+        catch { return .unknown }
+        return await probe()
     }
 
     static func possibleConflict(before: Result, after: Result) -> Bool {

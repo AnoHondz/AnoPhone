@@ -128,6 +128,12 @@ enum SkyPhoneAnalytics {
         send(name:"Phone VPN Choice", properties:["outcome":outcome, "vpn_source":source], flush:true)
     }
 
+    static func vpnReachability(before: ChatGPTReachability.Result, after: ChatGPTReachability.Result, recheck: Bool) {
+        send(name:"Phone VPN Reachability", properties:[
+            "before":before.rawValue, "after":after.rawValue, "recheck":recheck
+        ], flush:true)
+    }
+
     static func vpnRoute(shared: Bool) {
         send(name:"Phone VPN Route", properties:["existing_route":shared], flush:true)
     }
