@@ -3,6 +3,50 @@ import Testing
 
 @Suite @MainActor
 struct VPNRoutePolicyTests {
+    @Test func routeSettlesBeforeDecision() async throws {
+        var attempts = 0
+        let decision = try await VPNRoutePolicy.resolve(candidates: { [4] }, reuse: {
+            attempts += 1
+            return attempts == 2
+        }, confirm: { Issue.record("Prompted for a working route"); return false })
+        #expect(attempts == 2)
+        #expect(decision == nil)
+    }
+
+    @Test func workingRouteNeverChecksConflictOrAsksAgain() async throws {
+        for _ in 0..<3 {
+            let decision = try await VPNRoutePolicy.resolve(
+                candidates: { Issue.record("Unexpected scan"); return [4] },
+                reuse: { true },
+                confirm: { Issue.record("Unexpected prompt"); return false })
+            #expect(decision == nil)
+        }
+    }
+
+    @Test func retiringInterfaceDoesNotPromptOrAuthorizeItsReturn() async throws {
+        var scans = 0
+        let decision = try await VPNRoutePolicy.resolve(candidates: {
+            scans += 1
+            return scans == 1 ? [4] : []
+        }, reuse: { false }, confirm: { Issue.record("Stale conflict"); return true })
+        #expect(decision?.permits([]) == true)
+        #expect(decision?.permits([4]) == false)
+    }
+
+    @Test func changedConflictRequiresFreshConsent() async throws {
+        var prompts = 0
+        var scans = 0
+        for _ in 0..<2 {
+            let decision = try await VPNRoutePolicy.resolve(candidates: {
+                scans += 1
+                return scans == 1 ? [4] : [6]
+            }, reuse: { false }, confirm: { prompts += 1; return true })
+            #expect(decision?.permits([4]) == false)
+            #expect(decision?.permits([6]) == true)
+        }
+        #expect(prompts == 2)
+    }
+
     @Test func ordinaryRouteDoesNotAskOrAuthorizeANewTunnel() async throws {
         let result = try await VPNRoutePolicy.authorize([]) {
             Issue.record("Unexpected VPN prompt")
