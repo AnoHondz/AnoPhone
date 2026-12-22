@@ -132,3 +132,17 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
         #expect(check?.1 == expected)
     }
 }
+
+@Test func replacementDiscoveryIgnoresLateCompletionsFromOldBrowsers() async {
+    let diagnostics = RouteDiagnostics(mode: .localVPN)
+    await diagnostics.record("verify", "started", target: "fixture")
+    let next = await diagnostics.replaceDiscovery()
+    await diagnostics.record("verify", "failed", target: "fixture")
+    #expect(await diagnostics.verification(for: "fixture") == nil)
+    await diagnostics.record("verify", "succeeded", target: "fixture", discoveryID: next)
+    #expect(await diagnostics.verification(for: "fixture")?.1 == "succeeded")
+    let current = await diagnostics.replaceDiscovery()
+    await diagnostics.record("verify", "failed", target: "fixture", discoveryID: current)
+    await diagnostics.record("verify", "succeeded", target: "fixture", discoveryID: next)
+    #expect(await diagnostics.verification(for: "fixture")?.1 == "failed")
+}

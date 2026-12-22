@@ -194,6 +194,37 @@ enum PreparationStep: UInt8 {
                       check: (PhoneCheck) -> Void = { _ in },
                       progress: (PreparationStep) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
+        do {
+            try await checkPhone(selected, preparingImage:preparingImage, savedPairing:savedPairing,
+                                 check:check, progress:progress, afterSnapshot:nil)
+        } catch DiscoveryIssue.vpnDisconnected {
+            try Task.checkCancellation()
+            guard !preparingImage, canStart, !backgrounded, !closing, !hasSession, !connecting,
+                  lastFailure != .peerAuthenticationFailed, lastFailure != .pairingRejected
+            else { throw DiscoveryIssue.vpnDisconnected }
+            let beforeRecovery = await verification(for: selected.id.rawValue)?.0 ?? 0
+            try Task.checkCancellation()
+            guard !backgrounded, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            SkyPhoneAnalytics.discovery("vpnRecoveryRequested", restarted:true)
+            let connected = try? await localConnection.recoverInterruptedStart()
+            try Task.checkCancellation()
+            let latest = await verification(for: selected.id.rawValue)
+            try Task.checkCancellation()
+            if let latest, latest.0 > beforeRecovery, latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
+            guard connected == true, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            let snapshot = discoverySnapshots
+            try await restartPhoneDiscovery()
+            try Task.checkCancellation()
+            guard !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            try await checkPhone(selected, preparingImage:false, savedPairing:savedPairing,
+                                 check:check, progress:progress, afterSnapshot:snapshot)
+            SkyPhoneAnalytics.discovery("vpnRecovered", restarted:true)
+        }
+    }
+
+    private func checkPhone(_ selected: DeviceSummary, preparingImage: Bool, savedPairing: Bool,
+                            check: (PhoneCheck) -> Void, progress: (PreparationStep) -> Void,
+                            afterSnapshot: Int?) async throws {
         let started = ContinuousClock.now
         var timing = PhoneCheckTiming(start: started)
         var outcome = PhoneCheckTiming.Outcome.failed
@@ -223,7 +254,7 @@ enum PreparationStep: UInt8 {
         let id = selected.id.rawValue
         let initialVerification = await verification(for: id)
         var baseline = initialVerification?.0 ?? 0
-        var restarted = false
+        var restarted = afterSnapshot != nil
         var verifiedAttempt = false
         var verifying = initialVerification?.1 == "started"
         var verifySnapshot: Int?
@@ -328,6 +359,7 @@ enum PreparationStep: UInt8 {
                 }
             }
             if !requested, !backgrounded, canStart, discoveryActive,
+               afterSnapshot.map({ discoverySnapshots > $0 }) ?? true,
                verifySnapshot.map({ verifiedAfterRestart && discoverySnapshots > $0 }) ?? true,
                retrySnapshot.map({ discoverySnapshots > $0 }) ?? true,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
@@ -337,7 +369,7 @@ enum PreparationStep: UInt8 {
                 requested = true
                 probe.stop()
                 deadline = preparingImage ? ContinuousClock.now.advanced(by: .seconds(270)) : ordinaryDeadline
-                if restarted && retrySnapshot == nil {
+                if restarted && retrySnapshot == nil && afterSnapshot == nil {
                     SkyPhoneAnalytics.discovery(verifySnapshot == nil ? "rediscovered" : "verifyRecovered", restarted: true)
                 }
             }

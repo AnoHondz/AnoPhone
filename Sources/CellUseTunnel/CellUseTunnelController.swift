@@ -79,6 +79,30 @@ public final class CellUseTunnelController {
         }
     }
 
+    /// Recover a tunnel lost during an active connection request. Never create,
+    /// enable, or rewrite a profile, or reverse an explicit disconnect.
+    public func recoverInterruptedStart() async throws -> Bool {
+        try checkCancellation()
+        guard !busy, let manager else { return false }
+        busy = true
+        defer { busy = false }
+        try await manager.loadFromPreferences()
+        try checkCancellation()
+        guard manager.isEnabled, !manager.isOnDemandEnabled,
+              let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              tunnel.providerBundleIdentifier == providerBundleIdentifier,
+              (try? TunnelConfiguration(providerValues:tunnel.providerConfiguration)) == .standard
+        else { return false }
+        switch manager.connection.status {
+        case .connected: return true
+        case .disconnected: try manager.connection.startVPNTunnel()
+        case .connecting, .reasserting: break
+        default: return false
+        }
+        try await waitUntilConnected(manager)
+        return true
+    }
+
     /// Stops only the profile selected by this controller, including pending startup.
     public func disconnect() {
         cancelled = true

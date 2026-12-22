@@ -388,7 +388,7 @@ final class ProbeModel {
         await configureClient()
     }
 
-    @ObservationIgnored private var freshClient: (() -> DeviceHubClient)?
+    @ObservationIgnored private var freshClient: ((UUID?) -> DeviceHubClient)?
     func restartPhoneDiscovery() async throws {
         guard canStart, !backgrounded, let freshClient else { return }
         let observer = routeDiagnostics
@@ -397,7 +397,13 @@ final class ProbeModel {
         guard canStart, !backgrounded, !discoveryStoppedByUser, observer === routeDiagnostics else { return }
         // DeviceHub schedules Bonjour teardown asynchronously. A fresh browser
         // isolates this attempt from late cleanup while reusing the same vault.
-        client = freshClient()
+        guard let observer else { return }
+        let discoveryID = await observer.replaceDiscovery()
+        // Keep the idle client in sync even if Stop arrived during the actor hop.
+        guard observer === routeDiagnostics else { return }
+        client = freshClient(discoveryID)
+        try Task.checkCancellation()
+        guard canStart, !backgrounded, !discoveryStoppedByUser else { return }
         startDiscovery()
     }
 
@@ -418,18 +424,18 @@ final class ProbeModel {
             routeDiagnostics = routeRecorder
             // Use only the screenshot service. Starting the display stream
             // coincided with loss of microphone input across apps on iOS.
-            let native = RoutedNativeClient.wrap(try NativeSessionClient.deviceHubLive(probeScreenshots: true),
-                route: route, diagnostics: routeRecorder)
+            let base = try NativeSessionClient.deviceHubLive(probeScreenshots: true)
             let configuration = try DeviceHubTransportConfiguration(
                 controllerDisplayName: pairingHostName, controllerModel: "Mac17,7",
                 remoteTargetPolicy: .authenticatedDevices)
             let vault = pairingVault
-            let makeClient = {
-                DeviceHubClient.live(nativeSessions: native, configuration: configuration,
+            let makeClient = { (id: UUID?) in
+                let native = RoutedNativeClient.wrap(base, route: route, diagnostics: routeRecorder, discoveryID: id)
+                return DeviceHubClient.live(nativeSessions: native, configuration: configuration,
                     diagnostics: diagnostics.recorder, pairingPersistence: vault)
             }
             freshClient = makeClient
-            client = makeClient()
+            client = makeClient(nil)
             devices = try await client!.pairedDevices()
             initialized = true
             message = "Keep LocalDevVPN enabled. Your saved pairing will be verified through the selected route."

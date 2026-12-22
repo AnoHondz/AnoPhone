@@ -19,13 +19,23 @@ public actor RouteDiagnostics {
     }
     // Kept in memory only. Do not include device identifiers in exported diagnostics.
     private var checks: [String: (Int, String)] = [:]
+    private var discoveryID: UUID?
+    // A stopped browser can finish a native check after its successor starts.
+    // Keep the sequence monotonic, but isolate results used for connection decisions.
+    public func replaceDiscovery() -> UUID {
+        let id = UUID()
+        discoveryID = id
+        checks.removeAll()
+        return id
+    }
     func verification(for id: String) -> (Int, String)? { checks[id] }
     private var value: Snapshot
     private var sequence = 0
     public init(mode: ConnectionRoute.Mode) { value = Snapshot(mode: mode) }
     func snapshot() -> Snapshot { value }
     func path(_ path: VPNRouteStatus) { value.path = path }
-    func record(_ operation: String, _ outcome: String, failure: NativeSessionFailure? = nil, target: String? = nil) {
+    func record(_ operation: String, _ outcome: String, failure: NativeSessionFailure? = nil, target: String? = nil, discoveryID: UUID? = nil) {
+        guard target == nil || discoveryID == self.discoveryID else { return }
         sequence += 1
         if let target {
             // Only transport failures are safe to replay. Keep the app-facing
@@ -68,7 +78,7 @@ public enum RoutedNativeClient {
     }
 
     public static func wrap(_ native: NativeSessionClient, route: ConnectionRoute,
-        diagnostics: RouteDiagnostics,
+        diagnostics: RouteDiagnostics, discoveryID: UUID? = nil,
         check: @escaping @Sendable (ConnectionRoute) -> VPNRouteStatus = VPNRouteCheck.status
     ) -> NativeSessionClient {
         NativeSessionClient(capabilities: native.capabilities,
@@ -91,12 +101,12 @@ public enum RoutedNativeClient {
             verifyRemotePairing: { (original) async throws(NativeSessionFailure) in
                 try await validateRoute(route, diagnostics: diagnostics, check: check)
                 let routed = try request(original, route: route)
-                await diagnostics.record("verify", "started", target: original.target.deviceID.rawValue)
+                await diagnostics.record("verify", "started", target: original.target.deviceID.rawValue, discoveryID: discoveryID)
                 do throws(NativeSessionFailure) {
                     try await native.verifyRemotePairing(routed)
-                    await diagnostics.record("verify", "succeeded", target: original.target.deviceID.rawValue)
+                    await diagnostics.record("verify", "succeeded", target: original.target.deviceID.rawValue, discoveryID: discoveryID)
                 } catch {
-                    await diagnostics.record("verify", "failed", failure: error, target: original.target.deviceID.rawValue)
+                    await diagnostics.record("verify", "failed", failure: error, target: original.target.deviceID.rawValue, discoveryID: discoveryID)
                     throw error
                 }
             })

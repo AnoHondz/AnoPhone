@@ -116,6 +116,14 @@ struct Frame {
     enum Status { case connected, disconnected }
     var status = Status.connected
     var calls = 0
+    var recover: (() -> Void)?
+    var recoveries = 0
+    func recoverInterruptedStart() async throws -> Bool {
+        recoveries += 1
+        guard let recover else { return false }
+        recover()
+        return true
+    }
     func connect(displayName:String) async throws { calls += 1 }
 }
 @MainActor final class ProbeModel {
@@ -486,6 +494,27 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             ContinuousClock.tick = nil
             precondition(phone.restarts == (["rejected","failed","started"].contains(mode) ? 0 : 1))
             precondition(start.duration(to: ContinuousClock.now) <= .seconds(10))
+        }
+        for mode in ["ok","stale","stillDown","cancel","rejectDuringRecovery"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.localConnection.status = .disconnected
+            phone.localConnection.recover = { [unowned phone] in
+                if mode != "stillDown" { phone.localConnection.status = .connected }
+                if mode != "stillDown" { phone.devices[0].reachability = .reachable }
+                if mode == "cancel" { phone.backgrounded = true }
+                if mode == "stale" { phone.publishSnapshot = false }
+                if mode == "rejectDuringRecovery" { phone.verificationResult = (9, "rejected") }
+            }
+            do {
+                try await phone.waitForPhone(phone.devices[0])
+                precondition(mode == "ok" && phone.connects == 1)
+            } catch {
+                precondition(mode != "ok" && phone.connects == 0)
+            }
+            if mode == "rejectDuringRecovery" { precondition(phone.restarts == 1) } // only the initial browser refresh
+            precondition(phone.localConnection.recoveries == 1)
         }
         print("Discovery and preparation deadlines, overlap, cancellation, cleanup, reconnect, repeated screenshot sessions and landscape frame freshness passed")
     }
