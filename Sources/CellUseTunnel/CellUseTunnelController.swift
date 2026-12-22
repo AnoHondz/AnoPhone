@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Darwin
 @preconcurrency import NetworkExtension
 
 /// Host-app controller. Retain one instance per embedded provider identifier.
@@ -101,6 +102,42 @@ public final class CellUseTunnelController {
         }
     }
 
+    /// Renew only our own still-connected, standard, manually started route.
+    /// Never rewrite preferences, displace another VPN or restart after Stop.
+    public func renewStalledRoute(until deadline: ContinuousClock.Instant,
+                                  eligible: @MainActor () -> Bool) async throws -> Bool {
+        try checkCancellation()
+        guard sharedRoute == nil, !busy, let manager, manager.isEnabled, !manager.isOnDemandEnabled,
+              let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              tunnel.providerBundleIdentifier == providerBundleIdentifier,
+              (try? TunnelConfiguration(providerValues:tunnel.providerConfiguration)) == .standard,
+              manager.connection.status == .connected, eligible(),
+              ContinuousClock.now.advanced(by:.seconds(2)) < deadline,
+              let own = ExistingLocalRoute.current(),
+              own.address == inet_addr(TunnelConfiguration.standard.interfaceAddress),
+              try ExistingLocalRoute.activeTunnels() == [own.index] else { return false }
+        busy = true
+        defer { busy = false }
+        manager.connection.stopVPNTunnel()
+        while manager.connection.status != .disconnected {
+            try checkCancellation()
+            guard eligible(), ContinuousClock.now < deadline,
+                  manager.connection.status != .invalid else { throw TunnelError.connectionStopped }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        try checkCancellation()
+        guard eligible(), ContinuousClock.now < deadline, try ExistingLocalRoute.activeTunnels().isEmpty
+        else { throw TunnelError.connectionStopped }
+        try manager.connection.startVPNTunnel()
+        do {
+            try await waitUntilConnected(manager, until:deadline, eligible:eligible)
+            return true
+        } catch {
+            manager.connection.stopVPNTunnel()
+            throw error
+        }
+    }
+
     /// Recover a tunnel lost during an active connection request. Never create,
     /// enable, or rewrite a profile, or reverse an explicit disconnect.
     public func recoverInterruptedStart() async throws -> Bool {
@@ -140,12 +177,15 @@ public final class CellUseTunnelController {
         if cancelled { throw CancellationError() }
     }
 
-    private func waitUntilConnected(_ manager: NETunnelProviderManager) async throws {
+    private func waitUntilConnected(_ manager: NETunnelProviderManager,
+                                    until limit: ContinuousClock.Instant? = nil,
+                                    eligible: @MainActor () -> Bool = { true }) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(15))
+        let deadline = limit ?? clock.now.advanced(by: .seconds(15))
         var sawStarting = false
         while clock.now < deadline {
             try checkCancellation()
+            guard eligible() else { throw CancellationError() }
             switch manager.connection.status {
             case .connected: return
             case .connecting, .reasserting: sawStarting = true

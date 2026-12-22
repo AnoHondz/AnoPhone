@@ -46,6 +46,8 @@ Developer Image Download Attempt Failed records file, mirror, attempt, duration_
 
 Ordinary checks have a 10-second total budget. Discovery gets up to five seconds, with one fresh Bonjour client after two seconds or an early browser exit. Connection uses the remaining time. Explicit image preparation retains 25 seconds for discovery and 270 seconds for preparation.
 
+Phone Discovery Result includes routeRenewed when SkyPhone has restarted its own stalled VPN, and routeRecovered only when that attempt reaches a usable screen. Up to two renewals share the original ten-second check deadline. A shared VPN is never restarted. These outcomes contain no interface or provider identifiers.
+
 Phone Discovery Result records restart, rediscovered (connection requested after restart), or a terminal diagnosis in outcome. It includes a restarted flag and no device identity. Count Phone Setup Completed and First Phone Action Accepted separately. A discovery timeout alone does not establish that a saved pairing was removed.
 
 ## Pairing handoff in build 105
