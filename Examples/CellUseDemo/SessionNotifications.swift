@@ -190,7 +190,7 @@ struct SessionNotifications: View {
                 guard !blocked else { return }
                 guard test else { enabled = true; return }
                 let content = UNMutableNotificationContent()
-                content.interruptionLevel = .timeSensitive
+                content.interruptionLevel = .active
                 content.title = "SkyPhone"
                 content.body = "Your test notification arrived."
                 content.sound = .default

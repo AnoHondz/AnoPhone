@@ -230,7 +230,7 @@ struct PhoneSetup: View {
                             Button("Other controls",systemImage:"slider.horizontal.3") { tools = true }
                         }
                         if model.hasSession || model.localConnection.status == .connected {
-                            Button("Disconnect",systemImage:"power",role:.destructive) { disconnect() }
+                            Button("End phone session",systemImage:"power",role:.destructive) { disconnect() }
                         }
                         if !model.devices.isEmpty {
                             Button("Pair again",systemImage:"arrow.clockwise") { journey.record(.recovery(.pairAgain)); begin(forcePair:true) }
@@ -323,7 +323,7 @@ struct PhoneSetup: View {
             developerModeInstructions
         case .welcome, .starting:
             VStack(spacing:18) {
-                item("shield","VPN configuration","Tap Allow for local phone control. SkyPhone can replace your current VPN. If you need it for ChatGPT, live sessions may fail. Use a network where ChatGPT works without another VPN. Other internet traffic stays outside SkyPhone.")
+                item("shield","External LocalDevVPN","Open LocalDevVPN and manually enable its local tunnel. Use Device IP 10.7.0.1 and Tunnel IP 10.7.1.1. Return here to check the route. Stop that VPN yourself when finished.")
                 item("network","Local network","Tap Allow so SkyPhone can find this iPhone.")
             }.card()
         case .reveal where discoveryStatus == .denied:
@@ -706,7 +706,6 @@ struct PhoneSetup: View {
     private func disconnect() {
         work?.cancel()
         model.clearVPNWarning()
-        model.localConnection.disconnect()
         stage = .welcome
         work = Task { await model.stop() }
     }
@@ -739,7 +738,7 @@ struct PhoneSetup: View {
                 if !simulatedVPN { try await model.connectLocalVPN() }
             }
             catch {
-                if !Task.isCancelled { journey.record(.blocked(.vpnFailed)); fail("Allow SkyPhone to add a VPN configuration. If another VPN is active, pause it first.") }
+                if !Task.isCancelled { journey.record(.blocked(.vpnFailed)); fail("Enable LocalDevVPN with Device IP 10.7.0.1 and Tunnel IP 10.7.1.1, then return and retry.") }
                 return
             }
             guard !Task.isCancelled else { return }

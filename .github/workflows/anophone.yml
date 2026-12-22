@@ -27,13 +27,31 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Compile unsigned iPhone build and run upstream tests
         run: bash Scripts/build-macos.sh
+      - name: Verify external variant archive
+        run: |
+          python3 - <<'PY'
+          import plistlib, zipfile
+          with zipfile.ZipFile(".build/cell-use-demo-unsigned.ipa") as z:
+              assert z.testzip() is None
+              info = plistlib.loads(z.read("Payload/CellUseDemo.app/Info.plist"))
+              assert info["CFBundleIdentifier"] == "com.anowebstudio.anophone.external"
+              assert info["CFBundleDisplayName"] == "AnoPhone External"
+              extensions = [n for n in z.namelist() if "/PlugIns/" in n and n.endswith(".appex/Info.plist")]
+              assert extensions, "Live Activity extension missing"
+              for path in extensions:
+                  ext = plistlib.loads(z.read(path))
+                  point = ext.get("NSExtension", {}).get("NSExtensionPointIdentifier", "")
+                  assert "networkextension" not in point and "packet-tunnel" not in point
+              assert not any("GlideTunnel.appex/" in n for n in z.namelist())
+              print("External variant archive verified; no embedded VPN extension.")
+          PY
       - name: Hash unsigned artifact
         if: success()
         run: shasum -a 256 .build/cell-use-demo-unsigned.ipa > .build/AnoPhone-SHA256SUMS
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: AnoPhone-unsigned-development-build
+          name: AnoPhone-external-unsigned-development-build
           path: |
             .build/cell-use-demo-unsigned.ipa
             .build/AnoPhone-SHA256SUMS

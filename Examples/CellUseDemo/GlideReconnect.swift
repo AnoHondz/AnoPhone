@@ -19,7 +19,7 @@ enum DiscoveryIssue: String, Error {
 
     var guidance: String {
         switch self {
-        case .vpnDisconnected: "SkyPhone’s VPN disconnected. Pause any other VPN, then try again to reconnect SkyPhone."
+        case .vpnDisconnected: "The required local VPN route is unavailable. Check LocalDevVPN and return to AnoPhone."
         case .localNetworkDenied: "Allow Local Network for SkyPhone in Settings, then return and try again."
         case .verificationRejected: "Your iPhone rejected the saved pairing. Pair again with a new code."
         case .verificationFailed: "SkyPhone found your iPhone but couldn’t verify the connection. Keep it unlocked with Wi-Fi on and try again."

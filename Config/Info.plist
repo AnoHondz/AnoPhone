@@ -4,7 +4,7 @@
   <!-- Standard encryption, no France distribution. Revisit when either changes. -->
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>AnoPhone</string>
+  <key>CFBundleDisplayName</key><string>AnoPhone External</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
@@ -15,7 +15,7 @@
     <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).reply</string>
     <key>CFBundleURLSchemes</key><array><string>skydive</string></array>
   </dict></array>
-  <key>CFBundleVersion</key><string>107</string>
+  <key>CFBundleVersion</key><string>108</string>
   <key>SkyPhoneFeedbackEnabled</key><string>$(SKYPHONE_FEEDBACK_ENABLED)</string>
   <key>SkyPhoneReviewCode</key><string>$(SKYPHONE_REVIEW_CODE)</string>
   <key>SkyPhoneMixpanelToken</key><string>$(SKYPHONE_MIXPANEL_TOKEN)</string>

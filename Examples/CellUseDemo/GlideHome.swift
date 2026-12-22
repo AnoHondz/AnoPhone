@@ -227,7 +227,7 @@ struct GlideHome: View {
                 }
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
-                case .tunnel: problem = "SkyPhone couldn’t start its local VPN. Check for another active VPN and try again."
+                case .tunnel: problem = "AnoPhone could not verify the external local VPN route. Enable LocalDevVPN and retry."
                 case .network: problem = "Check Wi-Fi and SkyPhone’s Local Network permission, then try again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
                 default:

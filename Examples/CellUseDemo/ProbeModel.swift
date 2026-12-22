@@ -1,4 +1,3 @@
-import CellUseTunnel
 import DeviceHubClient
 import DeviceHubCore
 import DeviceHubDiagnostics
@@ -36,31 +35,17 @@ import Vision
 
 @MainActor @Observable
 final class ProbeModel {
-    @ObservationIgnored let localConnection = CellUseTunnelController(
-        providerBundleIdentifier: (Bundle.main.bundleIdentifier ?? "com.example.skydive") + ".tunnel")
+    @ObservationIgnored let localConnection = AnoExternalConnection()
     private(set) var possibleVPNConflict = false
     private(set) var checkingVPN = false
     @ObservationIgnored private var connectivityCheck: Task<Void,Never>?
 
+    // LocalDevVPN owns its profile and user-controlled lifecyle. No embedded
+    // provider, VPN configuration write, or receipt of Apple signing material.
     func connectLocalVPN() async throws {
-        if localConnection.status == .connected {
-            try await localConnection.connect(displayName:"SkyPhone")
-            return
-        }
         clearVPNWarning()
-        // Run alongside profile setup. Ignore a baseline that finishes after the
-        // tunnel starts, and never delay pairing or session startup for the probe.
-        let baseline = Task {
-            let result = await ChatGPTReachability.check()
-            return localConnection.status == .connected ? .unknown : result
-        }
-        defer { baseline.cancel() }
-        try await localConnection.connect(displayName:"SkyPhone")
         try Task.checkCancellation()
-        baseline.cancel()
-        guard await baseline.value == .reachable else { return }
-        try Task.checkCancellation()
-        checkVPNReachability()
+        guard localConnection.status == .connected else { throw GlideReconnectError.tunnel }
     }
 
     func checkVPNReachability() {
@@ -381,7 +366,7 @@ final class ProbeModel {
     func prepare() async {
         guard !initialized else { return }
         routeMode = .localVPN
-        vpnPeer = TunnelConfiguration.standard.deviceAddress
+        vpnPeer = AnoExternalConnection.devicePeer
         await configureClient()
     }
 

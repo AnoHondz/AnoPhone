@@ -52,7 +52,6 @@ struct ReviewerDemo: View {
         Task {
             if model.initialized || model.hasSession || model.localConnection.status == .connected {
                 await model.stop()
-                model.localConnection.disconnect()
             }
             dismiss()
         }
