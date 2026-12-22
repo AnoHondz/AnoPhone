@@ -485,6 +485,8 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
                 } else if phone.restarts == 1 && (mode != "late" || seconds == 6) {
                     phone.devices[0].reachability = .reachable
                     phone.verificationResult = (3, mode == "repeat" ? "transport" : mode == "lateReject" ? "rejected" : "succeeded")
+                } else if mode == "repeat" && phone.restarts == 2 {
+                    phone.verificationResult = (4,"transport")
                 } else if mode == "started" && seconds == 4 {
                     phone.devices[0].reachability = .reachable
                     phone.verificationResult = (2, "succeeded")
@@ -502,8 +504,48 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
               catch DiscoveryIssue.verificationFailed { precondition(["failed","repeat"].contains(mode) && phone.connects == 0) }
               catch DiscoveryIssue.noResponse { precondition(mode == "stale" && phone.connects == 0) }
             ContinuousClock.tick = nil
-            precondition(phone.restarts == (["rejected","failed","started"].contains(mode) ? 0 : 1))
+            precondition(phone.restarts == (["rejected","failed","started"].contains(mode) ? 0 : mode == "repeat" ? 2 : 1))
             precondition(start.duration(to: ContinuousClock.now) <= .seconds(10))
+        }
+        // Renewal is unavailable on shared or ambiguous paths. One delayed
+        // browser may recover within the existing budget without replacing VPN.
+        for mode in ["new","saved","lateSuccess","rejected","failed","cancel","background","stale","repeat"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.localConnection.usingExistingRoute = mode != "new"
+            let start = ContinuousClock.now
+            SkyPhoneAnalytics.outcomes = []
+            ContinuousClock.tick = {
+                let t = Int(start.duration(to: ContinuousClock.now).components.seconds)
+                if t <= 2 {
+                    phone.verificationResult = (t,"transport")
+                } else if t == 3 {
+                    precondition(phone.restarts == 1 && phone.connects == 0)
+                    phone.devices[0].reachability = .reachable
+                    phone.publishSnapshot = mode != "stale"
+                    if mode == "background" { phone.backgrounded = true }
+                    if mode == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
+                    phone.verificationResult = (t, ["failed","rejected"].contains(mode) ? mode :
+                        mode == "lateSuccess" ? "succeeded" : "timeout")
+                } else {
+                    phone.verificationResult = (t,mode == "repeat" ? "transport" : "succeeded")
+                }
+            }
+            let attempt = Task { @MainActor in try await phone.waitForPhone(target, savedPairing:mode != "new") }
+            do {
+                try await attempt.value
+                precondition(["new","saved","lateSuccess"].contains(mode) && phone.readyToStream)
+                if mode != "lateSuccess" { precondition(SkyPhoneAnalytics.outcomes.last == "browserRetryReady") }
+            } catch DiscoveryIssue.verificationRejected { precondition(mode == "rejected") }
+              catch DiscoveryIssue.verificationFailed { precondition(["failed","background","repeat"].contains(mode)) }
+              catch DiscoveryIssue.noResponse { precondition(mode == "stale") }
+              catch is CancellationError { precondition(mode == "cancel") }
+            ContinuousClock.tick = nil
+            precondition(phone.localConnection.renewals == 0 && phone.localConnection.calls == 0)
+            precondition(phone.restarts == (["new","saved","repeat","stale"].contains(mode) ? 2 : 1))
+            precondition(phone.connects == (["new","saved","lateSuccess"].contains(mode) ? 1 : 0))
+            precondition(start.duration(to:ContinuousClock.now) <= .seconds(10))
         }
         // A first-frame failure must get a fresh positive verification even
         // if the browser publishes a reachable snapshot immediately.

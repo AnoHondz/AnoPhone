@@ -125,3 +125,5 @@ not evidence that the image was mounted or phone control is ready. Keeping the
 VPN or closing the sheet does not authorize a switch. Previously cached files
 are verified again before use. Preparing the phone still requires separate
 consent. The native downloader retains both sources for missing files.
+
+When Pair Verify reports repeated transient transport failures and restarting the VPN is unsafe or unavailable, Phone Discovery Result records `browserRetryPending` while allowing 800 ms for the existing browser to recover. A late success or rejection cancels the pending restart. `browserRetry` marks the single additional discovery restart on the same route and `browserRetryReady` marks subsequent screen readiness. The original ten-second deadline applies. These events do not identify a VPN provider or prove a VPN failure.

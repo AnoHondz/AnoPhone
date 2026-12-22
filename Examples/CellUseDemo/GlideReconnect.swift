@@ -306,6 +306,8 @@ enum PreparationStep: UInt8 {
         let restartAt = started.advanced(by: .seconds(preparingImage ? 8 : 2))
         var deadline = started.advanced(by: .seconds(preparingImage ? 25 : 5))
         var renewals = 0
+        var browserRetryAt: ContinuousClock.Instant?
+        var browserRetryUsed = false
         // First try a new browser. If verification stalls again or a known
         // peer loses its secure connection, refresh only SkyPhone's own VPN.
         func renewIfSafe() async throws -> Bool {
@@ -343,6 +345,7 @@ enum PreparationStep: UInt8 {
             }
             if requested && readyToStream {
                 if let retryStage { SkyPhoneAnalytics.discovery(retryEvent(retryStage, recovered: true), restarted: true) }
+                if browserRetryUsed { SkyPhoneAnalytics.discovery("browserRetryReady", restarted:true) }
                 if renewals > 0 { SkyPhoneAnalytics.discovery("routeRecovered", restarted:true) }
                 outcome = .success
                 UserDefaults.standard.set(selected.id.rawValue,forKey:"glide.lastPhone")
@@ -361,6 +364,7 @@ enum PreparationStep: UInt8 {
                     if status == "rejected" { throw blocked(.verificationRejected) }
                     if status == "succeeded" {
                         verifiedAttempt = false
+                        browserRetryAt = nil
                         verifiedAfterRestart = true
                     } else if status == "failed" {
                         // A native protocol or identity check failed closed.
@@ -373,16 +377,32 @@ enum PreparationStep: UInt8 {
                         if probe.denied { throw blocked(.localNetworkDenied) }
                         if localConnection.status != .connected { throw blocked(.vpnDisconnected) }
                         if verifySnapshot != nil {
-                            guard try await renewIfSafe() else { throw blocked(.verificationFailed) }
+                            // A shared route or an additional tunnel can make renewal unsafe.
+                            // Give the peer one settling interval, still consuming native
+                            // results so a rejection or success supersedes the pending retry.
+                            guard !browserRetryUsed else { throw blocked(.verificationFailed) }
+                            if browserRetryAt == nil, try await !renewIfSafe() {
+                                try Task.checkCancellation()
+                                let retryAt = ContinuousClock.now.advanced(by: .milliseconds(800))
+                                guard afterSnapshot == nil, renewals == 0,
+                                      retryAt.advanced(by: .seconds(2)) < ordinaryDeadline
+                                else { throw blocked(.verificationFailed) }
+                                browserRetryAt = retryAt
+                                deadline = ordinaryDeadline
+                                SkyPhoneAnalytics.discovery("browserRetryPending", restarted:true)
+                                continue
+                            }
                         }
-                        restarted = true
-                        verifySnapshot = discoverySnapshots
-                        SkyPhoneAnalytics.discovery("verifyRetry_" + status, restarted: true)
-                        // A late failure gets a short fresh verification window.
-                        // The overall ten-second deadline still covers connection.
-                        deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
-                        try await restartPhoneDiscovery()
-                        continue
+                        if browserRetryAt == nil {
+                            restarted = true
+                            verifySnapshot = discoverySnapshots
+                            SkyPhoneAnalytics.discovery("verifyRetry_" + status, restarted: true)
+                            // A late failure gets a short fresh verification window.
+                            // The overall ten-second deadline still covers connection.
+                            deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
+                            try await restartPhoneDiscovery()
+                            continue
+                        }
                     }
                 }
                 if probe.denied { throw blocked(.localNetworkDenied) }
@@ -390,6 +410,17 @@ enum PreparationStep: UInt8 {
                     if localConnection.status != .connected { throw blocked(.vpnDisconnected) }
                     guard !backgrounded else { throw GlideReconnectError.unavailable }
                 }
+            }
+            if let retryAt = browserRetryAt, !verifying, ContinuousClock.now >= retryAt {
+                guard !backgrounded, canStart, discoveryActive,
+                      lastFailure != .peerAuthenticationFailed, lastFailure != .pairingRejected
+                else { throw blocked(.verificationFailed) }
+                browserRetryAt = nil
+                browserRetryUsed = true
+                verifySnapshot = discoverySnapshots
+                SkyPhoneAnalytics.discovery("browserRetry", restarted:true)
+                try await restartPhoneDiscovery()
+                continue
             }
             if !requested, !backgrounded, canStart, discoveryActive,
                afterSnapshot.map({ discoverySnapshots > $0 }) ?? true,
