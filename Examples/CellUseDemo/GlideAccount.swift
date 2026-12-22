@@ -36,18 +36,59 @@ enum SkydiveAvailability: String {
         }
     }
 
+    // Only these fixed labels leave the account check. A failed probe never
+    // establishes eligibility, even when its own response is HTTP 403.
+    enum Failure: String {
+        case timeout, offline, network, unauthorized, forbidden, forbiddenHTML
+        case rateLimited, server, redirect, otherHTTP, html, malformed, invalidResponse
+
+        var hint: String {
+            switch self {
+            case .timeout: "The access check timed out. Check your connection and try again."
+            case .offline: "You’re offline. Reconnect to the internet and check access again."
+            case .network: "Couldn’t reach ChatGPT. Check your connection and try again."
+            case .unauthorized: "ChatGPT didn’t accept this sign-in. Sign out and sign back in."
+            case .forbidden: "ChatGPT refused the access check (HTTP 403). Check again later."
+            case .forbiddenHTML, .html, .redirect: "The access check returned a web page or redirect. Try a network where ChatGPT works and check again."
+            case .rateLimited: "Too many access checks. Wait a few minutes before trying again."
+            case .server: "ChatGPT had a server error. Check access again in a few minutes."
+            case .otherHTTP, .malformed, .invalidResponse: "ChatGPT returned an unexpected response. Try again later."
+            }
+        }
+    }
+
     // Same read-only account check as Freefall's probe. Never negotiate media here.
-    static func check(_ session: GlideSession, http: URLSession) async -> Self {
+    static func check(_ session: GlideSession, http: URLSession) async -> (result: Self, failure: Failure?) {
         var request = URLRequest(url:URL(string:"https://chatgpt.com/backend-api/tbo/primary")!,
                                  cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:6)
         request.setValue("Bearer " + session.access,forHTTPHeaderField:"Authorization")
         request.setValue(session.accountID,forHTTPHeaderField:"ChatGPT-Account-Id")
         request.setValue("aeon",forHTTPHeaderField:"X-OpenAI-Product-Sku")
         request.setValue("application/json",forHTTPHeaderField:"Accept")
-        guard let (data,response) = try? await http.data(for:request,delegate:NoRedirect()),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let result = try? JSONDecoder().decode(Response.self,from:data) else { return .unknown }
-        return result.selection.available ? .available : .unavailable
+        do {
+            let (data,response) = try await http.data(for:request,delegate:NoRedirect())
+            guard let status = (response as? HTTPURLResponse)?.statusCode else { return (.unknown,.invalidResponse) }
+            let html = SessionConnection.ForbiddenBody(parsed:nil,data:data) == .html
+            switch status {
+            case 200:
+                guard let result = try? JSONDecoder().decode(Response.self,from:data) else {
+                    return (.unknown,html ? .html : .malformed)
+                }
+                return (result.selection.available ? .available : .unavailable,nil)
+            case 300..<400: return (.unknown,.redirect)
+            case 401: return (.unknown,.unauthorized)
+            case 403: return (.unknown,html ? .forbiddenHTML : .forbidden)
+            case 429: return (.unknown,.rateLimited)
+            case 500..<600: return (.unknown,.server)
+            default: return (.unknown,.otherHTTP)
+            }
+        } catch URLError.timedOut {
+            return (.unknown,.timeout)
+        } catch URLError.notConnectedToInternet {
+            return (.unknown,.offline)
+        } catch {
+            return (.unknown,.network)
+        }
     }
 }
 
@@ -109,6 +150,7 @@ struct SessionVault: SessionStorage {
     var signedIn: Bool { session != nil }
     var skydiveAccessDenied: Bool { session?.skydiveAccessDenied == true }
 
+    private(set) var accessFailure: SkydiveAvailability.Failure?
     private(set) var checkingAccess = false
     private(set) var availability: SkydiveAvailability?
     private var continuedWithoutCheck = false
@@ -136,9 +178,10 @@ struct SessionVault: SessionStorage {
         guard !checkingAccess, !busy, skydiveAccessDenied, var current = session else { return nil }
         checkingAccess = true
         defer { checkingAccess = false }
-        let result = await SkydiveAvailability.check(current,http:http)
+        let (result,failure) = await SkydiveAvailability.check(current,http:http)
         guard !Task.isCancelled, skydiveAccessDenied, current.access == session?.access,
               current.accountID == session?.accountID else { return nil }
+        accessFailure = failure
         switch result {
         case .unknown: denialCheck = .unknown
         case .unavailable: denialCheck = .unavailable
@@ -164,9 +207,11 @@ struct SessionVault: SessionStorage {
         guard !checkingAccess, !busy, !skydiveAccessDenied, let current = session else { return nil }
         checkingAccess = true
         defer { checkingAccess = false }
-        let result = await SkydiveAvailability.check(current,http:http)
-        guard !Task.isCancelled, current.access == session?.access, !skydiveAccessDenied else { return nil }
-        requiresAccessRecheck = false
+        let (result,failure) = await SkydiveAvailability.check(current,http:http)
+        guard !Task.isCancelled, current.access == session?.access, current.accountID == session?.accountID, !skydiveAccessDenied else { return nil }
+        accessFailure = failure
+        // An inconclusive check after a session 403 must not expose Continue.
+        if result == .available { requiresAccessRecheck = false }
         availability = result
         continuedWithoutCheck = false
         return result
@@ -262,6 +307,7 @@ struct SessionVault: SessionStorage {
         try vault.write(saved)
         session = saved
         if previous == nil {
+            accessFailure = nil
             requiresAccessRecheck = false
             availability = nil
             continuedWithoutCheck = false
@@ -269,6 +315,7 @@ struct SessionVault: SessionStorage {
     }
     func logout() throws {
         try vault.clear()
+        accessFailure = nil
         denialCheck = nil
         session = nil
         requiresAccessRecheck = false
@@ -409,6 +456,7 @@ struct SessionVault: SessionStorage {
             return try Self.sessionAnswer(from:data,status:status,trace:trace)
         } catch let denial as SkydiveAccessDenied {
             if session?.access == requestSession.access {
+                accessFailure = nil
                 denialCheck = nil
                 requestSession.skydiveAccessDenied = true
                 session = requestSession
@@ -424,6 +472,7 @@ struct SessionVault: SessionStorage {
             // A challenge can invalidate even a previously successful preflight.
             // Discard a previous bypass only for the session that made the request.
             if status == 403, session?.access == requestSession.access {
+                accessFailure = nil
                 requiresAccessRecheck = true
                 availability = .unknown
                 continuedWithoutCheck = false

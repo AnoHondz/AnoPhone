@@ -59,16 +59,17 @@ struct GlideHome: View {
     }
 
     private func checkAccess(_ source: SkyPhoneAnalytics.AccessSource) async {
+        let after403 = account.requiresAccessRecheck
         if let result = await account.checkAccess() {
             if source == .retry { live.clearSessionMessage() }
-            SkyPhoneAnalytics.accessChecked(result,source:source)
+            SkyPhoneAnalytics.accessChecked(result,source:source,failure:account.accessFailure,after403:after403)
         }
     }
 
     private func recheckDeniedAccess() async {
         guard let result = await account.recheckDeniedAccess() else { return }
-        if result == .available { live.clearSessionMessage() }
-        SkyPhoneAnalytics.denialRechecked(result)
+        live.clearSessionMessage()
+        SkyPhoneAnalytics.denialRechecked(result,failure:account.accessFailure)
     }
 
     private var showVPNWarning: Bool {
@@ -128,7 +129,7 @@ struct GlideHome: View {
         if account.skydiveAccessDenied {
             switch account.denialCheck {
             case .unavailable: return "Skydive isn’t available for this account right now. Switch accounts or check again later."
-            case .unknown: return "Couldn’t verify Skydive access. Check your connection and try again."
+            case .unknown: return account.accessFailure?.hint ?? "Couldn’t verify Skydive access. Check your connection and try again."
             case .saveFailed: return "Couldn’t save the access check. Unlock your iPhone and try again."
             default: return "ChatGPT declined this session (HTTP 403). Check Skydive access again or switch accounts."
             }
@@ -136,6 +137,7 @@ struct GlideHome: View {
         if account.availability == .unavailable {
             return "Skydive isn’t available for this ChatGPT account right now. Switch accounts or check again later."
         }
+        if account.needsAccessDecision, let failure = account.accessFailure { return failure.hint }
         if account.requiresAccessRecheck {
             return "ChatGPT refused the session (HTTP 403). Try a network where ChatGPT works, then check access again."
         }
@@ -471,7 +473,10 @@ struct GlideHome: View {
                         if account.availability == .unavailable {
                             Button("Check again") { Task { await checkAccess(.retry) } }
                                 .frame(minHeight:44)
-                        } else if !account.requiresAccessRecheck {
+                        } else if account.requiresAccessRecheck || account.accessFailure == .unauthorized {
+                            Button("Switch ChatGPT account") { confirmAccountSwitch = true }
+                                .frame(minHeight:44)
+                        } else {
                             Button("Continue without checking") {
                                 account.continueWithoutCheck()
                                 if !canStart { setup = true }

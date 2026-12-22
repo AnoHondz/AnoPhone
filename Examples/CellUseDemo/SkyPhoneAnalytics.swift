@@ -75,16 +75,21 @@ enum SkyPhoneAnalytics {
         send(event, properties:properties, flush:reason != nil)
     }
 
-    static func denialRechecked(_ result: GlideAccount.DenialCheck) {
-        send(name:"Session Access Rechecked",properties:["recheck_result":result.rawValue],flush:true)
+    static func denialRechecked(_ result: GlideAccount.DenialCheck, failure: SkydiveAvailability.Failure?) {
+        var properties: Properties = ["recheck_result":result.rawValue]
+        if result == .unknown, let failure { properties["access_failure"] = failure.rawValue }
+        send(name:"Session Access Rechecked",properties:properties,flush:true)
     }
 
     enum AccessSource: String { case browser, code, restored, retry }
 
-    static func accessChecked(_ result: SkydiveAvailability, source: AccessSource) {
-        send(name:"Skydive Access Checked",properties:[
-            "access_result":result.rawValue, "check_source":source.rawValue
-        ],flush:true)
+    static func accessChecked(_ result: SkydiveAvailability, source: AccessSource,
+                              failure: SkydiveAvailability.Failure?, after403: Bool) {
+        var properties: Properties = [
+            "access_result":result.rawValue, "check_source":source.rawValue, "after_session_403":after403
+        ]
+        if result == .unknown, let failure { properties["access_failure"] = failure.rawValue }
+        send(name:"Skydive Access Checked",properties:properties,flush:true)
     }
 
     static func setup(_ signal: SetupJourney.Signal, step: SetupJourney.Step, attempt: Int, elapsed: TimeInterval) {

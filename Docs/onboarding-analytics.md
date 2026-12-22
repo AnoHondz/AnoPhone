@@ -20,6 +20,8 @@ In Mixpanel, use Sign In Completed → Skydive Access Checked filtered to `acces
 
 For Live Session Ended with failure stage `sessionAnswer` and HTTP status 403, `session_403_code` records a fixed allowlist of error categories. Missing codes are `missing` and unfamiliar strings are `other`. No free-form error message or raw response is sent. A refusal alone does not establish whether the account is ineligible.
 
+Build 109 adds `after_session_403` to **Skydive Access Checked** for checks made while an ambiguous session refusal requires verification. Both access events include `access_failure` only for an unknown result. Values are timeout, offline, network, unauthorized, forbidden, forbiddenHTML, rateLimited, server, redirect, otherHTTP, html, malformed or invalidResponse. These describe the read-only check. They cannot establish entitlement or the cause of an earlier session failure. A failed recheck never starts sharing or clears the session gate.
+
 For saved denials, **Check access again** emits **Session Access Rechecked** with `recheck_result` of `available`, `unavailable`, `unknown` or `saveFailed`. Only `available` unlocks a manual start. The check itself never starts sharing. Count a recovery only after a subsequent Live Session Connected, and track First Phone Action Accepted separately. Keep these checks separate from post-login availability.
 
 ## Diagnosing an incomplete setup

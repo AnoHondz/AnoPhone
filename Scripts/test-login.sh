@@ -58,6 +58,14 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             respond(200,#"{"selection":{"available":true}}"#)
             return
         }
+        if key == "blockedPage" {
+            respond(403,"<html>private@example.com</html>")
+            return
+        }
+        if key == "offline" {
+            client?.urlProtocol(self,didFailWithError:URLError(.notConnectedToInternet))
+            return
+        }
         if key == "timeout" {
             client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
             return
@@ -89,7 +97,13 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         let cases: [String:SkydiveAvailability] = [
             "yes":.available, "no":.unavailable, "missing":.unknown, "wrongType":.unknown,
             "html":.unknown, "timeout":.unknown, "401":.unknown, "403":.unknown,
-            "429":.unknown, "503":.unknown
+            "429":.unknown, "503":.unknown, "blockedPage":.unknown, "offline":.unknown,
+            "302":.unknown, "400":.unknown
+        ]
+        let probeFailures: [String:SkydiveAvailability.Failure] = [
+            "429":.rateLimited, "503":.server, "401":.unauthorized, "403":.forbidden,
+            "blockedPage":.forbiddenHTML, "offline":.offline, "html":.html, "timeout":.timeout,
+            "missing":.malformed, "wrongType":.malformed, "302":.redirect, "400":.otherHTTP
         ]
         for (key, expected) in cases {
             let credentials = GlideSession(access:"fixture",refresh:nil,accountID:key,expires:nil)
@@ -97,6 +111,7 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             precondition(account.needsInitialCheck(returning:false))
             precondition(!account.needsInitialCheck(returning:true))
             let actual = await account.checkAccess()
+            precondition(account.accessFailure == probeFailures[key],key)
             precondition(actual == expected, "Unexpected availability for " + key)
             precondition(!account.needsInitialCheck(returning:false) && !account.checkingAccess)
             precondition(account.needsAccessDecision == (expected != .available))
@@ -115,12 +130,13 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         // A saved 106 denial must survive failed checks. Only a manual, positive
         // check and a successful Keychain update allow a fresh session request.
         for (key, expected) in [("success",GlideAccount.DenialCheck.available), ("yes",.available),
-                                ("timeout",.unknown), ("no",.unavailable), ("writeFailure",.saveFailed)] {
+                                ("timeout",.unknown), ("blockedPage",.unknown), ("401",.unknown), ("no",.unavailable), ("writeFailure",.saveFailed)] {
             let vault = FixtureVault()
             vault.saved = GlideSession(access:"fixture",refresh:"refresh",accountID:key,expires:nil,skydiveAccessDenied:true)
             let account = GlideAccount(session:vault.read(),http:http,vault:vault)
             let result = await account.recheckDeniedAccess()
             precondition(result == expected)
+            precondition(account.accessFailure == probeFailures[key],key)
             let allowed = expected == .available
             precondition(account.skydiveAccessDenied == !allowed && !account.checkingAccess)
             precondition((vault.saved?.skydiveAccessDenied == true) == !allowed)
@@ -204,9 +220,21 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                     precondition(retryTrace.stage == .authentication && retryTrace.httpStatus == nil)
                 }
                 _ = await account.checkAccess()
-                precondition(!account.requiresAccessRecheck && !account.skydiveAccessDenied)
+                precondition(account.requiresAccessRecheck == (key != "plain") && !account.skydiveAccessDenied)
                 account.continueWithoutCheck()
-                precondition(account.needsAccessDecision == (key != "html" && key != "plain"), key)
+                precondition(account.needsAccessDecision == (key != "plain"), key)
+                if key == "html" {
+                    precondition(account.accessFailure == .html)
+                    let again = await account.checkAccess()
+                    precondition(again == .unknown && account.requiresAccessRecheck)
+                    let blockedTrace = SessionConnection()
+                    do {
+                        _ = try await account.answer("offer",width:1,height:1,pairedLaunchAvailable:false,trace:blockedTrace)
+                        fatalError("Inconclusive recheck allowed a session")
+                    } catch {
+                        precondition(blockedTrace.httpStatus == nil)
+                    }
+                }
             }
             precondition((vault.saved?.skydiveAccessDenied == true) == (write == "saved"))
             if shape.isEmpty {
