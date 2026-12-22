@@ -300,9 +300,9 @@ final class ProbeModel {
         (!extendedRun || (continuedWork.running && ProcessInfo.processInfo.systemUptime - runStartedAt <= 25))
     }
 
-    var routeMode: ConnectionRoute.Mode = .localVPN
+    var routeMode: ConnectionRoute.Mode = .skyPhone
     var vpnPeer = "10.7.0.1"
-    private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .localVPN)
+    private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .skyPhone)
     private(set) var routeMessage = "Enable LocalDevVPN, then keep Wi-Fi on for discovery."
     private(set) var applyingRoute = false
 
@@ -383,7 +383,7 @@ final class ProbeModel {
 
     func prepare() async {
         guard !initialized else { return }
-        routeMode = .localVPN
+        routeMode = .skyPhone
         vpnPeer = TunnelConfiguration.standard.deviceAddress
         await configureClient()
     }

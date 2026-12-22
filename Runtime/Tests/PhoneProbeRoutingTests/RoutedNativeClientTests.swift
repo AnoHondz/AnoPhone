@@ -5,7 +5,7 @@ import PhoneProbeCore
 import Testing
 @testable import PhoneProbeRouting
 
-private func fixture() throws -> NativeRemoteSessionRequest {
+private func fixture(port: UInt16 = 54321) throws -> NativeRemoteSessionRequest {
     try NativeRemoteSessionRequest(generation: SessionGeneration(rawValue: UUID()),
         controller: NativeControllerIdentity(identifier: UUID(), udid: "synthetic-controller",
             longTermSecretKey: Data(repeating: 1, count: 32), alternateIRK: Data(repeating: 2, count: 16)),
@@ -15,7 +15,7 @@ private func fixture() throws -> NativeRemoteSessionRequest {
             displayName: "Fixture", productType: "FixturePhone", completion: .committed),
         service: NativeRemoteService(endpoint: NativeResolvedEndpoint(family: .ipv6,
             address: Data([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
-            scopeID: 8, port: 54321), identifier: UUID(), authTags: [Data([1, 2, 3, 4, 5, 6])]))
+            scopeID: 8, port: port), identifier: UUID(), authTags: [Data([1, 2, 3, 4, 5, 6])]))
 }
 
 private actor Calls {
@@ -68,29 +68,33 @@ private func inertSession() -> NativeSession {
     #expect(advertised.service.endpoint.port == original.service.endpoint.port)
 }
 
-@Test func discoveryAndSessionUseTheSameVPNRoute() async throws {
+@Test(arguments: [UInt16(49152), 54321])
+func discoveryAndSessionUseTheSameVPNRoute(_ port: UInt16) async throws {
     let calls = Calls()
-    let diagnostics = RouteDiagnostics(mode: .localVPN)
+    let diagnostics = RouteDiagnostics(mode: .skyPhone)
     let client = RoutedNativeClient.wrap(stub(calls),
-        route: try ConnectionRoute(mode: .localVPN, peer: "10.7.0.1"), diagnostics: diagnostics, check: { _ in .tunnel })
-    let request = try fixture()
+        route: try ConnectionRoute(mode: .skyPhone, peer: "10.7.0.1"), diagnostics: diagnostics, check: { _ in .tunnel })
+    let request = try fixture(port: port)
     try await client.verifyRemotePairing(request)
     let session = try await client.makeRemoteSession(request)
     try await session.cancel()
     let captured = await calls.requests
     #expect(captured.count == 2)
-    #expect(captured.allSatisfy { $0.service.endpoint.address == Data([10, 7, 0, 1]) && $0.service.endpoint.port == 49152 })
+    #expect(captured.allSatisfy { $0.service.endpoint.address == Data([10, 7, 0, 1]) && $0.service.endpoint.port == port })
+    #expect(captured.allSatisfy { $0.service.identifier == request.service.identifier && $0.service.authTags == request.service.authTags })
     let snapshot = await diagnostics.snapshot()
     #expect(snapshot.verificationSuccesses == 1)
     #expect(snapshot.verificationAttempts == 1)
+    #expect(snapshot.events.count == 4)
+    #expect(snapshot.events.allSatisfy { $0.nonstandardAdvertisedPort == (port != 49152) })
 }
 
 @Test(arguments: [VPNRouteStatus.localAddress, .otherInterface, .unavailable])
 func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws {
     let calls = Calls()
-    let diagnostics = RouteDiagnostics(mode: .localVPN)
+    let diagnostics = RouteDiagnostics(mode: .skyPhone)
     let client = RoutedNativeClient.wrap(stub(calls),
-        route: try ConnectionRoute(mode: .localVPN, peer: "10.7.0.1"), diagnostics: diagnostics, check: { _ in status })
+        route: try ConnectionRoute(mode: .skyPhone, peer: "10.7.0.1"), diagnostics: diagnostics, check: { _ in status })
     let request = try fixture()
     await #expect(throws: NativeSessionFailure.self) { try await client.verifyRemotePairing(request) }
     await #expect(throws: NativeSessionFailure.self) { try await client.makeRemoteSession(request) }
@@ -100,16 +104,18 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
 
 @Test func authenticationFailureIsPreservedWithoutFallbackOrFalseSuccess() async throws {
     let calls = Calls()
-    let diagnostics = RouteDiagnostics(mode: .localVPN)
+    let diagnostics = RouteDiagnostics(mode: .skyPhone)
     let failure = NativeSessionFailure(code: "pair_verify_failed", stage: "pair_verify_m2_signature", retryable: false)
     let client = RoutedNativeClient.wrap(stub(calls, failure: failure),
-        route: try ConnectionRoute(mode: .localVPN, peer: "10.7.0.1"), diagnostics: diagnostics, check: { _ in .tunnel })
+        route: try ConnectionRoute(mode: .skyPhone, peer: "10.7.0.1"), diagnostics: diagnostics, check: { _ in .tunnel })
     await #expect(throws: failure) { try await client.verifyRemotePairing(fixture()) }
     #expect(await calls.requests.count == 1)
     let snapshot = await diagnostics.snapshot()
     #expect(snapshot.verificationSuccesses == 0)
     #expect(snapshot.events.last?.stage == "pair_verify_m2_signature")
     let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+    #expect(snapshot.events.last?.nonstandardAdvertisedPort == true)
+    #expect(!json.contains("54321"))
     #expect(!json.contains("10.7.0.1"))
     #expect(!json.contains("synthetic-device"))
     #expect(!json.contains("synthetic-peer"))
@@ -134,7 +140,7 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
 }
 
 @Test func replacementDiscoveryIgnoresLateCompletionsFromOldBrowsers() async {
-    let diagnostics = RouteDiagnostics(mode: .localVPN)
+    let diagnostics = RouteDiagnostics(mode: .skyPhone)
     await diagnostics.record("verify", "started", target: "fixture")
     let next = await diagnostics.replaceDiscovery()
     await diagnostics.record("verify", "failed", target: "fixture")
