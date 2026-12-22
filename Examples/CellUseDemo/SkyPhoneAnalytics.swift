@@ -124,8 +124,8 @@ enum SkyPhoneAnalytics {
         send(name:"Developer Image Prefetch", properties:["outcome":outcome], flush:true)
     }
 
-    static func vpnChoice(_ outcome: String) {
-        send(name:"Phone VPN Choice", properties:["outcome":outcome], flush:true)
+    static func vpnChoice(_ outcome: String, source: String) {
+        send(name:"Phone VPN Choice", properties:["outcome":outcome, "vpn_source":source], flush:true)
     }
 
     static func vpnRoute(shared: Bool) {

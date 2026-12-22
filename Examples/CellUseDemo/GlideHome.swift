@@ -23,7 +23,7 @@ private struct PresentedReply: Identifiable {
 }
 
 struct GlideHome: View {
-    @State private var vpnChoice = VPNChoice()
+    @State private var vpnChoice = VPNChoice(.session)
     @State private var model = ProbeModel()
     @State private var account = GlideAccount()
     @State private var live = GlideLive()
@@ -549,6 +549,21 @@ struct GlideHome: View {
         .multilineTextAlignment(.center).foregroundStyle(ink).tint(blue)
         .background(LinearGradient(colors:[Color(red:0.88,green:0.94,blue:1),Color(red:0.98,green:0.99,blue:1)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
         .preferredColorScheme(.light)
+        .accessibilityHidden(vpnChoice.presented)
+        .allowsHitTesting(!vpnChoice.presented)
+        .overlay {
+            if vpnChoice.presented {
+                NavigationStack {
+                    VPNConflictScreen(offerDownload: false) { allow in
+                        vpnChoice.resolve(allow && phase == .active)
+                    }
+                }
+            }
+        }
+        .onChange(of: phase) { _, next in
+            if next == .background { vpnChoice.resolve(false) }
+        }
+        .onDisappear { vpnChoice.resolve(false) }
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
         .onOpenURL { url in
@@ -564,7 +579,6 @@ struct GlideHome: View {
                 live.clearSessionMessage()
             }
         }
-        .vpnChoice(vpnChoice)
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
         .sheet(item:$expandedReply) { reply in
             NavigationStack {
@@ -1105,7 +1119,7 @@ private struct RunEventRow: View {
 }
 
 private struct PhoneTapCheck: View {
-    @State private var vpnChoice = VPNChoice()
+    @State private var vpnChoice = VPNChoice(.tap)
     let model: ProbeModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -1141,8 +1155,8 @@ private struct PhoneTapCheck: View {
             .navigationTitle("Test phone control")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.disabled(running) }
+            .inlineVPNChoice(vpnChoice)
         }
-        .vpnChoice(vpnChoice)
         .interactiveDismissDisabled(running)
         .onChange(of: phase) { _, next in
             if running && next != .active {

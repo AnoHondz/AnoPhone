@@ -9,7 +9,7 @@ import UserNotifications
 
 struct PhoneSetup: View {
     @Bindable var model: ProbeModel
-    @State private var vpnChoice = VPNChoice()
+    @State private var vpnChoice = VPNChoice(.setup)
     var continueToNotifications: (() -> Void)? = nil
     @State private var offerNotifications = false
     @Environment(\.dismiss) private var dismiss
@@ -248,6 +248,7 @@ struct PhoneSetup: View {
                 }
             }
         }
+        .inlineVPNChoice(vpnChoice, offerDownload: !returning && !simulatedVPN)
         .interactiveDismissDisabled(busy)
         .onReceive(NotificationCenter.default.publisher(for: LocalPairing.connected)) { _ in
             guard waitingForPeer else { return }
@@ -302,7 +303,6 @@ struct PhoneSetup: View {
         .onChange(of: wifi.path) { _, _ in resumeDiscoveryIfNeeded() }
         .onChange(of: discoveryFailed) { _, _ in resumeDiscoveryIfNeeded() }
         .onChange(of: canResumeDiscovery) { _, _ in resumeDiscoveryIfNeeded() }
-        .vpnChoice(vpnChoice, offerDownload: !returning && !simulatedVPN)
         .sheet(isPresented:$showingFeedback) {
             if let endpoint = SendFeedback.endpoint {
                 NavigationStack {

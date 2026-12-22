@@ -95,7 +95,7 @@ Compare same-build distinct installations starting at Phone Setup Started, then 
 
 For pairing specifically use Pairing Started → Pairing Peer Connected → Pairing Saved → Phone Setup Completed. Split pre-peer expiry from post-save verification failures. Phone VPN Route reports only existing_route (true means the local round-trip check succeeded). Local Tap Check records started, verified, interrupted or failed. A verified in-app tap is not a live phone action.
 
-Phone VPN Choice records outcome (shown, keep, switch) when a possible tunnel conflict requires a decision. Dismissal counts as keep. A switch is consent for one attempt. Use Phone VPN Route and subsequent setup events to measure success. No provider names, interface details or IP addresses are included.
+Phone VPN Choice records outcome (shown, keep, switch) when a possible tunnel conflict requires a decision. Dismissal counts as keep. A switch is consent for one attempt. The inline prompt adds `vpn_source` (`setup` including reconnect, `tap` for the local test, or `session` for session start). Earlier builds omit it. Count repeat setup prompts separately from later checks. A second shown event alone does not establish a failed switch. Use Phone VPN Route and subsequent setup events to measure success. No provider names, interface details or IP addresses are included.
 
 Support references on Setup Blocked and the feedback screen
 - VPN-01 covers VPN startup. Check consent and whether another VPN is required.

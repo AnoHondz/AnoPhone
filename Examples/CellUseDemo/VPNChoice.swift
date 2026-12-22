@@ -4,6 +4,10 @@ import SwiftUI
 /// cancellation all preserve the current connection.
 @MainActor @Observable
 final class VPNChoice {
+    enum Source: String { case setup, session, tap }
+    private let source: Source
+    init(_ source: Source) { self.source = source }
+
     private(set) var presented = false
     @ObservationIgnored private var answer: AsyncStream<Bool>.Continuation?
 
@@ -12,7 +16,7 @@ final class VPNChoice {
         let (stream, sink) = AsyncStream<Bool>.makeStream()
         answer = sink
         presented = true
-        SkyPhoneAnalytics.vpnChoice("shown")
+        SkyPhoneAnalytics.vpnChoice("shown", source: source.rawValue)
         defer {
             answer = nil
             presented = false
@@ -20,7 +24,7 @@ final class VPNChoice {
         }
         for await allow in stream {
             guard !Task.isCancelled else { return false }
-            SkyPhoneAnalytics.vpnChoice(allow ? "switch" : "keep")
+            SkyPhoneAnalytics.vpnChoice(allow ? "switch" : "keep", source: source.rawValue)
             return allow
         }
         return false
@@ -34,35 +38,37 @@ final class VPNChoice {
 }
 
 extension View {
-    func vpnChoice(_ choice: VPNChoice, offerDownload: Bool = false) -> some View {
-        modifier(VPNChoicePresenter(choice: choice, offerDownload: offerDownload))
+    /// Replace only the contents of the enclosing navigation stack. Keep the
+    /// owning view and its connection task alive until the decision returns.
+    func inlineVPNChoice(_ choice: VPNChoice, offerDownload: Bool = false) -> some View {
+        modifier(InlineVPNChoice(choice: choice, offerDownload: offerDownload))
     }
 }
 
-private struct VPNChoicePresenter: ViewModifier {
+private struct InlineVPNChoice: ViewModifier {
     let choice: VPNChoice
     let offerDownload: Bool
     @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
-        content
-            .sheet(isPresented: Binding(get: { choice.presented }, set: { shown in
-                if !shown { choice.resolve(false) }
-            })) {
-                VPNChoiceSheet(offerDownload: offerDownload) { allow in
+        ZStack {
+            if choice.presented {
+                VPNConflictScreen(offerDownload: offerDownload) { allow in
                     choice.resolve(allow && phase == .active)
                 }
-                    .presentationDetents([.fraction(0.65), .large])
-                    .presentationDragIndicator(.visible)
+            } else {
+                content
             }
-            .onChange(of: phase) { _, next in
-                if next == .background { choice.resolve(false) }
-            }
-            .onDisappear { choice.resolve(false) }
+        }
+        .onChange(of: phase) { _, next in
+            if next == .background { choice.resolve(false) }
+        }
+        .onDisappear { choice.resolve(false) }
     }
 }
 
-struct VPNChoiceSheet: View {
+struct VPNConflictScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     let offerDownload: Bool
     let finish: (Bool) -> Void
     @State private var cached = false
@@ -74,56 +80,91 @@ struct VPNChoiceSheet: View {
     private var needsFiles: Bool { offerDownload && !cached }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(spacing: 20) {
                 if showingHelp {
-                    Button("Back") { showingHelp = false }
-                        .accessibilityIdentifier("vpnChoiceBack")
-                        .frame(minHeight: 44)
-                    Text("Using your own VPN")
-                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    Text("SkyPhone checks your VPN automatically. If you see this prompt, it couldn’t connect to this device through your VPN.")
-                    Text("Shadowrocket").font(.headline)
-                    Text("In Shadowrocket, open Settings and scroll to Misc. Turn on Include Routes 10.7.0.1/32 if available. Reconnect Shadowrocket, then return to SkyPhone and retry setup.")
-                    Text("Other VPNs").font(.headline)
-                    Text("Ask your provider or IT team if your VPN can route 10.7.0.1 back to this device. If you need your VPN for ChatGPT or work, cancel instead of switching.")
+                    VStack(alignment: .leading, spacing: 16) {
+                        Button("Back") { showingHelp = false }
+                            .accessibilityIdentifier("vpnChoiceBack")
+                            .frame(minHeight: 44)
+                        Text("Using your own VPN")
+                            .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text("SkyPhone checks your VPN automatically. If you see this prompt, it couldn’t connect to this device through your VPN.")
+                        Text("Shadowrocket").font(.headline)
+                        Text("In Shadowrocket, open Settings and scroll to Misc. Turn on Include Routes 10.7.0.1/32 if available. Reconnect Shadowrocket, then return to SkyPhone and retry setup.")
+                        Text("Other VPNs").font(.headline)
+                        Text("Ask your provider or IT team if your VPN can route 10.7.0.1 back to this device. If you need your VPN for ChatGPT or work, cancel instead of switching.")
+                    }
                 } else {
-                    Text("Connect to SkyPhone VPN")
-                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 36, weight: .medium))
+                        .foregroundStyle(.white).frame(width: 86, height: 86)
+                        .background(LinearGradient(colors: [.cyan, .blue, .indigo],
+                            startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                        .shadow(color: .blue.opacity(0.2), radius: 14, y: 7).accessibilityHidden(true)
+                    VStack(spacing: 10) {
+                        Text("Connect to SkyPhone").font(.title.bold()).tracking(-0.6)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("SkyPhone uses a local VPN to control your iPhone.")
+                            .foregroundStyle(.secondary)
+                    }.multilineTextAlignment(.center)
                     if downloading {
                         ProgressView("Downloading and checking setup files…")
                         Text("Your current VPN stays on until the files are ready.")
                     } else {
-                        Text("SkyPhone couldn’t verify that your current VPN supports phone control. Switching may disconnect your current VPN and interrupt access to ChatGPT or work.")
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "info.circle").foregroundStyle(.blue).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Another VPN may be active").font(.headline)
+                                Text("Switching to SkyPhone may disconnect your VPN and interrupt access to ChatGPT or work.")
+                            }
+                        }
+                        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
                         if failed {
                             Text("The download failed. Your VPN hasn’t changed. Try again or switch now and download the files during setup.")
-                                .font(.subheadline)
                         } else if needsFiles {
                             Text("Before switching, SkyPhone will download up to 21 MB of setup files from GitHub or jsDelivr.")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
-                        Button {
-                            if needsFiles { downloading = true }
-                            else { finish(true) }
-                        } label: {
-                            Text(failed ? "Retry download" : "Connect and continue")
-                                .frame(maxWidth: .infinity)
-                        }.buttonStyle(.borderedProminent).controlSize(.large)
-                        if failed {
-                            Button("Switch and download later") { finish(true) }
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
                     }
                 }
+            }.padding(.horizontal, 24).padding(.vertical, 20).frame(maxWidth: .infinity)
+        }
+        .id(showingHelp)
+        .background(LinearGradient(
+            colors: [colorScheme == .dark ? Color.blue.opacity(0.15) : Color(red: 0.9, green: 0.95, blue: 1),
+                     Color(uiColor: .systemBackground)], startPoint: .top, endPoint: .bottom
+        ).ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            if !downloading && !showingHelp {
+                VStack(spacing: 8) {
+                    Button {
+                        if needsFiles { downloading = true }
+                        else { finish(true) }
+                    } label: {
+                        Text(failed ? "Retry download" : "Connect and continue")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+                            .foregroundStyle(.white)
+                            .background(Color(red: 0.14, green: 0.35, blue: 0.88), in: RoundedRectangle(cornerRadius: 20))
+                    }
+                    if failed {
+                        Button("Switch and download later") { finish(true) }.frame(minHeight: 44)
+                    }
+                    Button { showingHelp = true } label: {
+                        HStack {
+                            Text("I need my current VPN")
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }.frame(minHeight: 44)
+                    }
+                }.padding(.horizontal, 24).padding(.vertical, 12)
+            }
+        }
+        .navigationTitle("Phone setup").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", role: .cancel) { finish(false) }
                     .accessibilityIdentifier("vpnChoiceCancel")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(.primary)
-                if !downloading && !showingHelp {
-                    Button("I need my current VPN") { showingHelp = true }
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-            }.padding(24)
+            }
         }
         .task {
             if offerDownload { cached = await DDIPrefetch.isCached() }
