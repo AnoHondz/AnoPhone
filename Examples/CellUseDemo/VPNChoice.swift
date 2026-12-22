@@ -52,7 +52,7 @@ private struct VPNChoicePresenter: ViewModifier {
                 VPNChoiceSheet(offerDownload: offerDownload) { allow in
                     choice.resolve(allow && phase == .active)
                 }
-                    .presentationDetents(offerDownload ? [.large] : [.medium, .large])
+                    .presentationDetents([.fraction(0.65), .large])
                     .presentationDragIndicator(.visible)
             }
             .onChange(of: phase) { _, next in
@@ -66,53 +66,63 @@ struct VPNChoiceSheet: View {
     let offerDownload: Bool
     let finish: (Bool) -> Void
     @State private var cached = false
-    @State private var downloadFirst = true
+    @State private var showingHelp = false
     @State private var downloading = false
     @State private var failed = false
     @Environment(\.scenePhase) private var phase
 
     private var needsFiles: Bool { offerDownload && !cached }
-    private var switchTitle: String {
-        if !needsFiles || !downloadFirst { return "Use SkyPhone VPN" }
-        return failed ? "Retry download & switch" : "Download & switch VPN"
-    }
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Switch to SkyPhone VPN?")
-                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text("SkyPhone couldn’t verify phone control through your current connection. Switching may disconnect another VPN and interrupt work or ChatGPT.")
-                DisclosureGroup("Can I use my existing VPN?") {
-                    Text("SkyPhone checks automatically. Your VPN must route control traffic back to this device. Allowing local network access alone may not be enough. If you need your VPN, keep it on and try again after checking with your provider or IT team.")
-                        .font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
-                }
-                if downloading {
-                    ProgressView("Downloading and checking setup files…")
-                    Text("Your current VPN stays on during the download.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else if needsFiles {
-                    Toggle("Download setup files first", isOn: $downloadFirst)
-                    Text("Save 21 MB from GitHub or jsDelivr while your current VPN is on. You’ll approve device preparation separately.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if failed {
-                        Text("Download failed. Your VPN is unchanged. Retry or turn off the download to continue without the files.")
-                            .font(.callout)
+            VStack(alignment: .leading, spacing: 16) {
+                if showingHelp {
+                    Button("Back") { showingHelp = false }
+                        .accessibilityIdentifier("vpnChoiceBack")
+                        .frame(minHeight: 44)
+                    Text("Using your own VPN")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("SkyPhone checks your VPN automatically. If you see this prompt, it couldn’t connect to this device through your VPN.")
+                    Text("Shadowrocket").font(.headline)
+                    Text("In Shadowrocket, open Settings → Other. If available, try turning on Include Route 10.7.0.1/32. Reconnect Shadowrocket, then return to SkyPhone and retry setup.")
+                    Text("Other VPNs").font(.headline)
+                    Text("Ask your provider or IT team if your VPN can route 10.7.0.1 back to this device. If you need your VPN for ChatGPT or work, cancel instead of switching.")
+                } else {
+                    Text("Connect to SkyPhone VPN")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    if downloading {
+                        ProgressView("Downloading and checking setup files…")
+                        Text("Your current VPN stays on until the files are ready.")
+                    } else {
+                        Text("SkyPhone couldn’t verify that your current VPN supports phone control. Switching may disconnect your current VPN and interrupt access to ChatGPT or work.")
+                        if failed {
+                            Text("The download failed. Your VPN hasn’t changed. Try again or switch now and download the files during setup.")
+                                .font(.subheadline)
+                        } else if needsFiles {
+                            Text("Before switching, SkyPhone will download up to 21 MB of setup files from GitHub or jsDelivr.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Button {
+                            if needsFiles { downloading = true }
+                            else { finish(true) }
+                        } label: {
+                            Text(failed ? "Retry download" : "Connect and continue")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.borderedProminent).controlSize(.large)
+                        if failed {
+                            Button("Switch and download later") { finish(true) }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
                     }
                 }
-                Button { finish(false) } label: {
-                    Text("Keep my VPN").frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).controlSize(.large)
-                if !downloading {
-                    Button {
-                        if needsFiles && downloadFirst { downloading = true }
-                        else { finish(true) }
-                    } label: {
-                        Text(switchTitle).frame(maxWidth: .infinity)
-                    }.buttonStyle(.bordered).controlSize(.large)
+                Button("Cancel", role: .cancel) { finish(false) }
+                    .accessibilityIdentifier("vpnChoiceCancel")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(.primary)
+                if !downloading && !showingHelp {
+                    Button("I need my current VPN") { showingHelp = true }
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                Text("Keeping your VPN pauses phone control. You can retry anytime.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }.padding(24)
         }
         .task {

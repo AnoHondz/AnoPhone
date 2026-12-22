@@ -39,27 +39,25 @@ final class DiscoveryTests: XCTestCase {
             XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 10))
             app.buttons[label].tap()
         }
-        let keep = app.buttons["Keep my VPN"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 6))
+        let connect = app.buttons["Connect and continue"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.switches["Download setup files first"].exists)
+        XCTAssertFalse(app.staticTexts["Shadowrocket"].exists)
         XCTAssertFalse(app.buttons["Open SkyPhone Settings"].exists)
         let preview = XCTAttachment(screenshot: app.screenshot())
         preview.lifetime = .keepAlways
         add(preview)
-        app.buttons["Can I use my existing VPN?"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "SkyPhone checks automatically")).firstMatch.exists)
-        keep.tap()
+        app.buttons["I need my current VPN"].tap()
+        XCTAssertTrue(app.staticTexts["Shadowrocket"].waitForExistence(timeout: 3))
+        XCTAssertFalse(connect.exists)
+        app.buttons["vpnChoiceBack"].tap()
+        XCTAssertTrue(connect.waitForExistence(timeout: 3))
+        app.buttons["vpnChoiceCancel"].tap()
         XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Open SkyPhone Settings"].exists)
         app.buttons["Continue"].tap()
-        // Declining the optional prefetch must still allow an explicit switch.
-        let prefetch = app.switches["Download setup files first"].firstMatch
-        if prefetch.waitForExistence(timeout: 2), prefetch.value as? String == "1" {
-            XCTAssertTrue(app.buttons["Download & switch VPN"].exists)
-            prefetch.tap()
-        }
-        let change = app.buttons["Use SkyPhone VPN"]
-        XCTAssertTrue(change.waitForExistence(timeout: 6))
-        change.tap()
+        XCTAssertTrue(connect.waitForExistence(timeout: 6))
+        connect.tap()
         XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
     }
 

@@ -42,9 +42,9 @@ later developer image error separately. Keep passcodes and pairing data private.
 ## VPN choice
 
 Run `testVPNChoice` on a Debug simulator. It injects a possible conflict,
-checks the help disclosure, keeps the current connection, then retries and
-chooses SkyPhone. The simulated Local Network denial marks the next step.
+checks the optional provider help, cancels, then retries and chooses Connect
+and continue. The simulated VPN skips network downloads. The simulated Local Network denial marks the next step.
 No VPN profile changes in this test. On a physical iPhone, check ordinary
 Wi-Fi and cellular for false prompts, verify a compatible route stays active,
-and verify Keep and dismissal leave an incompatible test VPN connected.
+and verify Cancel and dismissal leave an incompatible test VPN connected.
 Only test switching on a device where interrupting the VPN is acceptable.
