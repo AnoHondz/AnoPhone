@@ -1206,24 +1206,25 @@ private struct PhoneTapCheck: View {
                 .padding(.top, 36)
                 .multilineTextAlignment(.center)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 16) {
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 12) {
+                    Text("Screen capture stays on this iPhone. This test uses the local VPN without starting ChatGPT.")
+                        .foregroundStyle(.secondary).font(.footnote)
                     Button {
                         passed = false
                         interrupted = false
                         running = true
                     } label: {
                         Text(running ? "Testing…" : (passed ? "Run again" : "Run test"))
-                            .font(.headline).frame(maxWidth: .infinity, minHeight: 36)
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+                            .foregroundStyle(.white)
+                            .background(Color(red: 0.14, green: 0.35, blue: 0.88), in: RoundedRectangle(cornerRadius: 20))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
+                    .opacity(running || phase != .active ? 0.6 : 1)
                     .disabled(running || phase != .active)
-                    Text("Screen capture stays on this iPhone. This test uses the local VPN without starting ChatGPT.")
-                        .foregroundStyle(.secondary).font(.footnote)
                 }
                 .padding(.horizontal, 24)
-                .padding(.vertical, 20)
+                .padding(.vertical, 12)
                 .multilineTextAlignment(.center)
             }
             .background(LinearGradient(colors: [.cyan.opacity(0.12), .blue.opacity(0.06), .clear],
