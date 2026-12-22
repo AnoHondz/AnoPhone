@@ -341,8 +341,8 @@ final class ProbeModel {
     @ObservationIgnored private var framesTask: Task<Void, Never>?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var backgroundLease: UIBackgroundTaskIdentifier = .invalid
-    @ObservationIgnored private var pendingTargetActivation = false
-    @ObservationIgnored private var probeDeadline: Date?
+    @ObservationIgnored private var pendingTap: TapVerification?
+    private(set) var selfTapPassed = false
     @ObservationIgnored private var calculatorSentAt: Date?
     @ObservationIgnored private var calculatorZeroLayout: CalculatorScreen?
     @ObservationIgnored private var calculatorArmed = false
@@ -803,11 +803,12 @@ final class ProbeModel {
     func runSelfTap(target: ProbeTargetControl) {
         guard !testing else { return }
         lastSelfTapBlocker = nil
+        selfTapPassed = false
         let geometry = target.measure()
         targetGeometryStatus = geometry.status
         targetVisibleAtLastAttempt = geometry.status == .valid
         guard !backgrounded else {
-            blockSelfTap("backgrounded", message: "Return to cell-use before testing. No tap was sent.")
+            blockSelfTap("backgrounded", message: "Return to SkyPhone before testing. No tap was sent.")
             return
         }
         guard let session else {
@@ -833,13 +834,13 @@ final class ProbeModel {
             case .occluded:
                 blockSelfTap("targetOccluded", message: "Another view covers the target or it is hidden. No tap was sent.")
             case .clipped:
-                blockSelfTap("targetOffscreen", message: "Scroll to the top so Test target is fully visible, then use Run self-tap beneath it.")
+                blockSelfTap("targetOffscreen", message: "Scroll until the entire target is visible and try again.")
             case .valid: break
             }
             return
         }
         guard ProbeChecks.isFresh(receivedAt: frame.metadata.receivedAt, now: Date()) else {
-            blockSelfTap("staleFrame", message: "The latest screen image is stale. No tap was sent. View report includes its age and the frame count.")
+            blockSelfTap("staleFrame", message: "The latest screen image is stale. No tap was sent. Try again.")
             return
         }
         testing = true
@@ -852,8 +853,7 @@ final class ProbeModel {
             defer {
                 if self.evidence.generation == generation {
                     self.testing = false
-                    self.pendingTargetActivation = false
-                    self.probeDeadline = nil
+                    self.pendingTap = nil
                 }
             }
             do {
@@ -863,7 +863,7 @@ final class ProbeModel {
                     blockSelfTap("markerNotFound", message: "The captured image does not contain this run’s marker. No tap was sent.")
                     return
                 }
-                guard !backgrounded, inputReady else {
+                guard !backgrounded, !closing, inputReady, !evidence.ended else {
                     blockSelfTap("readinessChanged", message: "The app or input channel became unavailable during verification. No tap was sent.")
                     return
                 }
@@ -883,18 +883,33 @@ final class ProbeModel {
                 let point = TargetPixelPoint(
                     x: Double(normalizedPoint.x) * Double(frame.image.width),
                     y: Double(normalizedPoint.y) * Double(frame.image.height))
-                pendingTargetActivation = true
-                probeDeadline = Date().addingTimeInterval(3)
+                pendingTap = TapVerification(issued: ProcessInfo.processInfo.systemUptime)
                 try await session.command(.tap(point))
                 guard !Task.isCancelled, evidence.generation == generation else { return }
-                try await Task.sleep(for: .seconds(2))
-                if !evidence.targetActivated {
-                    message = "Input was submitted, but the target did not activate. This is not a pass."
+                pendingTap?.acknowledge(at: ProcessInfo.processInfo.systemUptime)
+                while let tap = pendingTap, !tap.verified, tap.accepts(at: ProcessInfo.processInfo.systemUptime) {
+                    try await Task.sleep(for: .milliseconds(40))
                 }
+                guard !Task.isCancelled, evidence.generation == generation else { return }
+                guard pendingTap?.verified == true, !backgrounded, !evidence.ended,
+                      !closing, target.measure() == geometry else {
+                    blockSelfTap("unverified", message: "Couldn’t verify a tap on the target. Keep SkyPhone visible and try again.")
+                    return
+                }
+                evidence.receiveTargetActivation(generation: generation)
+                selfTapPassed = true
+                message = "Screen and touch verified inside SkyPhone. Other apps haven’t been tested."
             } catch {
-                if !Task.isCancelled, evidence.generation == generation { fail(error) }
+                if !Task.isCancelled, evidence.generation == generation {
+                    blockSelfTap("checkFailed", message: "Couldn’t verify screen and touch. Check Phone control and try again.")
+                }
             }
         }
+    }
+
+    func cancelSelfTap() {
+        probeTask?.cancel()
+        pendingTap = nil
     }
 
     private func blockSelfTap(_ code: String, message: String) {
@@ -903,13 +918,7 @@ final class ProbeModel {
     }
 
     func testTargetActivated() {
-        guard pendingTargetActivation, let deadline = probeDeadline, Date() <= deadline else {
-            message = "Manual target press. Use Run self-tap to test the automation connection."
-            return
-        }
-        pendingTargetActivation = false
-        evidence.receiveTargetActivation(generation: evidence.generation)
-        message = "Target activation observed after the submitted tap. Same-app probe passed; cross-app control is still untested."
+        pendingTap?.observeActivation(at: ProcessInfo.processInfo.systemUptime)
     }
 
     func sceneChanged(isBackground: Bool, streamingAudio: Bool = false) {
@@ -954,7 +963,7 @@ final class ProbeModel {
         pairing = false
         connecting = false
         testing = false
-        pendingTargetActivation = false
+        pendingTap = nil
         pairingCode = nil
         clearPairingNotification()
         evidence.finish(generation: generation, cancelled: true)
@@ -1063,6 +1072,7 @@ final class ProbeModel {
         targetGeometryStatus = nil
         inputReady = false
         lastFailure = nil
+        selfTapPassed = false
         challenge = Self.newChallenge()
     }
 

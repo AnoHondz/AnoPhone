@@ -90,3 +90,27 @@ public enum ProbeChecks {
         value.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }
 }
+
+/// One tap may arrive before its transport call returns. Neither event alone
+/// verifies delivery. Discard this value on cancellation or a new attempt.
+public struct TapVerification: Sendable {
+    private let issued: TimeInterval
+    private var activated = false
+    private var acknowledged = false
+
+    public init(issued: TimeInterval) { self.issued = issued }
+
+    public func accepts(at now: TimeInterval) -> Bool {
+        (0...3).contains(now - issued)
+    }
+
+    public mutating func observeActivation(at now: TimeInterval) {
+        if accepts(at: now) { activated = true }
+    }
+
+    public mutating func acknowledge(at now: TimeInterval) {
+        if accepts(at: now) { acknowledged = true }
+    }
+
+    public var verified: Bool { activated && acknowledged }
+}

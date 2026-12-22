@@ -77,7 +77,7 @@ private struct ReviewerPhoneCheck: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.65)
                         .accessibilityLabel("Screen verification marker: \(model.challenge)")
-                    ProbeTargetButton(control: target, activated: model.evidence.targetActivated) {
+                    ProbeTargetButton(control: target, activated: model.selfTapPassed) {
                         model.testTargetActivated()
                     }.frame(height: 54)
                     Button("Run screen and touch check") { model.runSelfTap(target: target) }
