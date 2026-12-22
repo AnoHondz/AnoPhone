@@ -209,6 +209,42 @@ fn capture_backoff(failures: u8, failure: PublicFailure) -> Result<Duration, Pub
     Ok(Duration::from_millis(100 << failures.min(3)))
 }
 
+// A timed-out reader may have a late reply in flight. Replace only that
+// reader, keeping the paired session, HID and media connections intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GeometryReader { Display, Orientation }
+
+type ProbeGeometry = (ProbeDisplay, OrientationState);
+
+async fn read_live_geometry(
+    info: &mut Option<ProbeDisplayInfoClient>,
+    orientation: &mut OrientationServiceClient<Box<dyn idevice::ReadWrite>>,
+) -> Result<ProbeGeometry, (GeometryReader, PublicFailure)> {
+    let display = read_probe_display(info).await.map_err(|e| (GeometryReader::Display, e))?;
+    let state = stage(Duration::from_secs(2), orientation_state_failed(),
+        orientation.current_orientation()).await.map_err(|e| (GeometryReader::Orientation, e))?;
+    Ok((display, state))
+}
+
+fn resolve_live_geometry(
+    read: Result<ProbeGeometry, (GeometryReader, PublicFailure)>,
+    input_suspended: bool,
+    previous: &OrientationState,
+) -> Result<(ProbeDisplay, OrientationState, Option<GeometryReader>), PublicFailure> {
+    match read {
+        Ok((display, state)) => {
+            let after = display.orient(state);
+            Ok((display, after, None))
+        }
+        // Only one repair after a published good frame. Unavailable discards
+        // this screenshot and routes through the normal suspension/cleanup
+        // path. The next poll cannot capture, so it only seeds fresh geometry.
+        Err((reader, failure)) if failure.retryable && !input_suspended =>
+            Ok((ProbeDisplay::Unavailable, previous.clone(), Some(reader))),
+        Err((_, failure)) => Err(failure),
+    }
+}
+
 // Phone Probe: PNG capture and authenticated input share one owned session.
 // The capture future is retained while input is serviced, never restarted by a tap.
 async fn run_png_input_probe(
@@ -247,9 +283,30 @@ async fn run_png_input_probe(
     let mut touch = open_probe_touch(&mut universal_hid, &display).await?;
     let mut input_suspended = true;
     let mut cleanup = InputCleanupState::default();
+    let mut reopen_geometry = None;
     let mut capture_failures = 0;
     let mut next_capture = tokio::time::Instant::now();
     let result = 'probe: loop {
+        if let Some(reader) = reopen_geometry.take() {
+            let repair = async {
+                match reader {
+                    GeometryReader::Display => {
+                        display_info = Some(stage(Duration::from_secs(2), probe_display_info_failed(),
+                            ProbeDisplayInfoClient::connect_rsd(adapter, handshake)).await?);
+                    }
+                    GeometryReader::Orientation => {
+                        orientation = stage(Duration::from_secs(2), orientation_service_connection_failed(),
+                            OrientationServiceClient::connect_rsd(adapter, handshake)).await?;
+                    }
+                }
+                Ok(())
+            };
+            tokio::select! {
+                biased;
+                _ = cancellation.changed() => break 'probe Ok(()),
+                result = repair => if let Err(failure) = result { break 'probe Err(failure); },
+            }
+        }
         let capture_at = next_capture;
         let display_id = display.id().map(str::to_owned);
         let capture_enabled = display != ProbeDisplay::Unavailable;
@@ -308,15 +365,18 @@ async fn run_png_input_probe(
                     }
                 }
                 outcome = &mut capture => {
-                    let next_display = match read_probe_display(&mut display_info).await {
-                        Ok(display) => display,
+                    let read = tokio::select! {
+                        biased;
+                        _ = cancellation.changed() => break 'probe Ok(()),
+                        read = read_live_geometry(&mut display_info, &mut orientation) => read,
+                    };
+                    let (next_display, after, repair) = match resolve_live_geometry(
+                        read, input_suspended, &previous_orientation,
+                    ) {
+                        Ok(value) => value,
                         Err(failure) => break 'probe Err(failure),
                     };
-                    let after = match stage(INPUT_TIMEOUT, orientation_state_failed(),
-                        orientation.current_orientation()).await {
-                        Ok(state) => next_display.orient(state),
-                        Err(failure) => break 'probe Err(failure),
-                    };
+                    reopen_geometry = repair;
                     next_capture = tokio::time::Instant::now() + Duration::from_millis(65);
                     let display_changed = display != next_display;
                     let frame = match outcome {
@@ -521,6 +581,32 @@ mod png_input_tests {
         assert_eq!(info.selection(), ProbeDisplay::Default);
         info.current = false;
         assert_eq!(info.selection(), ProbeDisplay::Unavailable);
+    }
+
+    #[test]
+    fn transient_geometry_read_discards_capture_and_requires_a_new_baseline() {
+        let portrait = OrientationState { orientation: Orientation::Portrait,
+            non_flat_orientation: Orientation::Portrait, locked: false };
+        let landscape = OrientationState { orientation: Orientation::LandscapeLeft,
+            non_flat_orientation: Orientation::LandscapeLeft, locked: false };
+        for (reader, failure) in [(GeometryReader::Display, probe_display_info_failed()),
+                                  (GeometryReader::Orientation, orientation_state_failed())] {
+            let (display, previous, repair) = resolve_live_geometry(
+                Err((reader, failure)), false, &portrait).unwrap();
+            assert_eq!(display, ProbeDisplay::Unavailable);
+            assert_eq!(repair, Some(reader));
+            // Neither a second failure during recovery nor a startup failure retries.
+            assert!(resolve_live_geometry(Err((reader, failure)), true, &previous).is_err());
+            assert!(resolve_live_geometry(Err((reader, PublicFailure { retryable: false, ..failure })),
+                false, &previous).is_err());
+            let (fresh, baseline, repair) = resolve_live_geometry(
+                Ok((ProbeDisplay::Default, landscape.clone())), true, &previous).unwrap();
+            assert_ne!(fresh, display);
+            assert_eq!(repair, None);
+            let wide = crate::png::PngDimensions { width: 2400, height: 1000 };
+            assert!(!probe_orientation_matches(wide, &baseline, &portrait));
+            assert!(probe_orientation_matches(wide, &baseline, &landscape));
+        }
     }
 
     #[test]

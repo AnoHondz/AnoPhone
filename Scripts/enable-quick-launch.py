@@ -9,14 +9,27 @@ anchor = """    let mut next_capture = tokio::time::Instant::now();
 insert = """    let mut next_capture = tokio::time::Instant::now();
     // An adapter clone shares the authenticated tunnel. Keep the launch future
     // pinned across screenshots and drop it with the input loop on disconnect.
-    let launches = quick_launch::serve(adapter.clone(), handshake.clone());
+    let launch_adapter = adapter.clone();
+    let launch_handshake = handshake.clone();
+    let new_launch_worker = || quick_launch::serve(launch_adapter.clone(), launch_handshake.clone());
+    let launches = new_launch_worker();
     tokio::pin!(launches);
     let result = 'probe: loop {"""
-select = "                _ = cancellation.changed() => break 'probe Ok(()),"
-if text.count(anchor) != 1 or text.count(select) != 1:
+# Only the control loop services app launches. Geometry repair also watches cancellation.
+select = """        tokio::pin!(capture);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancellation.changed() => break 'probe Ok(()),"""
+suspend = "                    } else if controls.suspend_input() {"
+if any(text.count(token) != 1 for token in (anchor, select, suspend)):
     raise SystemExit('Unexpected screenshot loop')
 text = text.replace(anchor, insert).replace(select, select + """
-                _ = &mut launches => unreachable!("launch worker never completes"),""")
+                _ = &mut launches, if !input_suspended => unreachable!("launch worker never completes"),""")
+text = text.replace(suspend, suspend + """
+                        // This queue is independent of ControlGate. Drop its owner,
+                        // clear pending requests and only poll again after a fresh frame.
+                        launches.set(new_launch_worker());""")
 (src / 'quick_launch.rs').write_bytes((Path(__file__).resolve().parents[1] / 'Patches/quick-launch.rs').read_bytes())
 protocol.write_text(text + '\ninclude!("quick_launch.rs");\n')
 
