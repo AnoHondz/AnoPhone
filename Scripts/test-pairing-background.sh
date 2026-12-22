@@ -59,11 +59,11 @@ final class BGContinuedProcessingTaskRequest {
         }
         func begin() {
             arm()
-            work.update(.codeShown)
+            work.update(.awaitingApproval)
             work.prepareForSettings()
         }
         arm()
-        work.update(.codeShown)
+        work.update(.awaitingApproval)
         precondition(scheduler.callbacks.isEmpty)
         work.finish(success:false)
         work.prepareForSettings()
@@ -74,7 +74,7 @@ final class BGContinuedProcessingTaskRequest {
         work.prepareForSettings()
         precondition(scheduler.callbacks.isEmpty)
         UIApplication.shared.applicationState = .active
-        work.update(.codeShown)
+        work.update(.awaitingApproval)
         precondition(scheduler.callbacks.isEmpty)
         work.prepareForSettings() // UIKit willResignActive, still foreground.
         UIApplication.shared.applicationState = .inactive
@@ -84,7 +84,7 @@ final class BGContinuedProcessingTaskRequest {
         // A code arriving while inactive needs no further transition.
         arm()
         work.prepareForSettings()
-        work.update(.codeShown)
+        work.update(.awaitingApproval)
         precondition(scheduler.callbacks.count == 2)
         work.finish(success:false)
         scheduler.refuse = true
@@ -100,7 +100,7 @@ final class BGContinuedProcessingTaskRequest {
         let old = scheduler.callbacks.last!
         UIApplication.shared.applicationState = .active
         arm()
-        work.update(.codeShown)
+        work.update(.awaitingApproval)
         let beforeHandoff = scheduler.callbacks.count
         work.prepareForSettings()
         precondition(scheduler.callbacks.count == beforeHandoff + 1)
@@ -144,7 +144,7 @@ final class BGContinuedProcessingTaskRequest {
         UIApplication.shared.applicationState = .inactive
         let waiting = PairingBackgroundWork(heartbeat: .milliseconds(1))
         waiting.start(journey:nil, granted:{}, expired:{})
-        waiting.update(.codeShown)
+        waiting.update(.awaitingApproval)
         waiting.prepareForSettings()
         let slow = BGContinuedProcessingTask()
         scheduler.callbacks.last!(slow)

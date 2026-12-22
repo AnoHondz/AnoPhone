@@ -26,7 +26,7 @@ final class SetupJourney {
         case pair = "Pairing Screen Viewed"
         case pairing = "Pairing Started"
         case advertising = "Pairing Advertising"
-        case code = "Pairing Code Issued"
+        case approval = "Pairing Approval Requested"
         case peer = "Pairing Peer Connected"
         case saving = "Pairing Saving"
         case saved = "Pairing Saved"
@@ -52,7 +52,7 @@ final class SetupJourney {
 
     enum Reason: String {
         case discoveryUnavailable, discoveryNotVisible, developerModeDisabled, vpnFailed
-        case networkUnavailable, localNetworkDenied, busy, codeTimeout, pairingTimeout
+        case networkUnavailable, localNetworkDenied, busy, advertisingTimeout, pairingTimeout
         case pairingRejected, incorrectCode, needsPairing, corruptRecord, authenticationFailed
         case pairingFailed, deviceLocked, imageRequired, imageIncompatible, preparationFailed
         case mediaFailed, phoneUnreachable, backgroundDenied, backgroundExpired, connectionLost, secureConnectionFailed
@@ -65,21 +65,21 @@ final class SetupJourney {
 
     enum Recovery: String {
         case discoveryHelpExpanded, pairingModeMissing
-        case newCodeRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
+        case pairingRetryRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
         case retry, openSettings, checkWithoutDownload, preparePhone
     }
 
     // One foreground round trip for the challenge that was visible on departure.
     // Backgrounding is observable. Which app opened is not.
     struct Handoff {
-        enum Event: String { case leftWithCode, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
+        enum Event: String { case leftForApproval, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
         private var away = false
         private(set) var offerHelp = false
 
         mutating func leave(waitingForPeer: Bool) -> Event? {
             guard waitingForPeer, !away else { return nil }
             away = true
-            return .leftWithCode
+            return .leftForApproval
         }
 
         mutating func resume(waitingForPeer: Bool, reachedPeer: Bool, expired: Bool) -> Event? {

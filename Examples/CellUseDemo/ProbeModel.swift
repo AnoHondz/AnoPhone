@@ -97,7 +97,6 @@ final class ProbeModel {
     private(set) var pairingAttempt: PairingAttempt?
     private(set) var needsPairingSaveRecovery = false
     private(set) var pairingSummary: String?
-    private(set) var pairingCode: String?
     private(set) var challenge = ProbeModel.newChallenge()
     private(set) var pairing = false
     private(set) var connecting = false
@@ -115,7 +114,6 @@ final class ProbeModel {
     private(set) var targetVisibleAtLastAttempt: Bool?
     private(set) var targetGeometryStatus: ProbeTargetGeometry.Status?
     private(set) var lastFailure: DeviceHubError?
-    private(set) var notificationsAvailable = false
     private(set) var discoveryActive = false
     private(set) var discoveryMessage = "Discovery has not started."
     private(set) var discoveryStarts = 0
@@ -501,6 +499,7 @@ final class ProbeModel {
         // Claim the outcome synchronously before a queued expiration callback.
         if !pairedNow { pairingFailed(.cancelled) }
         pairingWork.finish(success: pairedNow)
+        LocalPairing.allow(false)
         pairingTask.cancel()
         await pairingTask.value
     }
@@ -529,7 +528,10 @@ final class ProbeModel {
 
     func pairingFailed(_ failure: PairingAttempt.Failure,
                        cancellationSource: PairingAttempt.CancellationSource = .cleanup) {
-        if pairingAttempt?.fail(failure, cancellationSource: cancellationSource) == true { recordPairing() }
+        if pairingAttempt?.fail(failure, cancellationSource: cancellationSource) == true {
+            LocalPairing.allow(false)
+            recordPairing()
+        }
     }
 
     func pairingAdvanced(_ phase: PairingAttempt.Phase) {
@@ -546,6 +548,7 @@ final class ProbeModel {
         startDiscovery()
         newRun()
         needsPairingSaveRecovery = false
+        LocalPairing.allow(false)
         pairingAttempt = discoveryOnly ? nil : PairingAttempt()
         recordPairing()
         pairedNow = false
@@ -570,23 +573,16 @@ final class ProbeModel {
             guard let self else { return }
             defer {
                 if self.evidence.generation == generation {
+                    LocalPairing.allow(false)
                     self.pairingWork.finish(success: self.pairedNow)
                     if !self.pairedNow {
                         self.pairingFailed(Task.isCancelled ? .cancelled : .transport, cancellationSource: .taskCancelled)
                     }
                     self.pairing = false
-                    self.pairingCode = nil
                     self.endBackgroundLease()
-                    if !discoveryOnly { self.clearPairingNotification() }
                 }
             }
             do {
-                // Discovery never presents a code. Keep notification service latency
-                // out of both the initial reveal and the handoff to real pairing.
-                if !discoveryOnly {
-                    let settings = await UNUserNotificationCenter.current().notificationSettings()
-                    notificationsAvailable = settings.authorizationStatus == .authorized
-                }
                 guard !Task.isCancelled else { return }
                 for try await event in client.pair(PairingRequest()) {
                     guard !Task.isCancelled, evidence.generation == generation else { return }
@@ -595,21 +591,18 @@ final class ProbeModel {
                         advertising = true
                         journey?.record(.step(.advertising))
                         message = "Pairing is discoverable. Open Developer Mode in Settings on this iPhone."
-                    case .waitingForCodeEntry(let code):
-                        guard !discoveryOnly else { continue }
-                        // First event displays the fresh code before leaving the app.
-                        // The second is the same challenge when Settings connects.
-                        let repeated = pairingCode == code.displayValue
-                        pairingCode = code.displayValue
-                        pairingAdvanced(repeated ? .peerConnected : .codeShown)
-                        journey?.record(.step(repeated ? .peer : .code))
-                        if repeated && backgrounded { await showPairingNotification(code.displayValue) }
+                        if !discoveryOnly {
+                            pairingAdvanced(.awaitingApproval)
+                            journey?.record(.step(.approval))
+                            updatePairingPermission()
+                        }
+                    case .waitingForCodeEntry:
+                        // Reject a stale, code-based native binary.
+                        throw DeviceHubError.pairingRejected
                     case .saving:
                         pairingAdvanced(.saving)
-                        pairingCode = nil
                         message = "Saving the pairing in this app’s Keychain…"
                         journey?.record(.step(.saving))
-                        clearPairingNotification()
                     case .paired(let device):
                         pairedNow = true
                         pairingAdvanced(.saved)
@@ -626,10 +619,8 @@ final class ProbeModel {
             } catch {
                 if !Task.isCancelled, evidence.generation == generation {
                     if let detail = error as? PairSetupFailure {
-                        // The phone answered with a proof for different digits.
-                        let wrongCode = detail.reason == .auth && detail.stage == .responseReceived
-                        fail(wrongCode ? DeviceHubError.incorrectPairingCode : DeviceHubError.pairingRejected)
-                        if pairingAttempt?.fail(wrongCode ? .incorrectCode : .rejected) == true {
+                        fail(DeviceHubError.pairingRejected)
+                        if pairingAttempt?.fail(.rejected) == true {
                             needsPairingSaveRecovery = detail.needsSaveRecovery
                             recordPairing(detail: detail)
                         }
@@ -920,6 +911,7 @@ final class ProbeModel {
             recordLifecycle(isBackground ? .enteredBackground : .enteredForeground)
         }
         backgrounded = isBackground
+        updatePairingPermission()
         if isBackground, hasSession || pairing || connecting {
             if let started = backgroundStartedAt { agentRun?.beginBackground(at: started) }
             evidence.stage(.background, generation: evidence.generation)
@@ -935,6 +927,7 @@ final class ProbeModel {
     }
 
     func stop() async {
+        LocalPairing.allow(false)
         agentRun?.cancel("stoppedByUser", notify: false)
         stopSequence("stoppedByUser")
         disarmSelectedTap(status: "stopped")
@@ -955,8 +948,6 @@ final class ProbeModel {
         connecting = false
         testing = false
         pendingTargetActivation = false
-        pairingCode = nil
-        clearPairingNotification()
         evidence.finish(generation: generation, cancelled: true)
         await closeSession(generation: generation)
         message = "Stopped. Saved evidence describes only the stages actually observed."
@@ -1208,20 +1199,9 @@ final class ProbeModel {
         backgroundLease = .invalid
     }
 
-    private func showPairingNotification(_ code: String) async {
-        guard notificationsAvailable else { return }
-        let content = UNMutableNotificationContent()
-        content.interruptionLevel = .timeSensitive
-        let deviceName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        content.title = "Pairing only · \(code)"
-        content.body = "“Enter Passcode” means the passcode you use to unlock your \(deviceName)."
-        let request = UNNotificationRequest(identifier: "phone-probe-pairing", content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
-    }
-
-    private func clearPairingNotification() {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["phone-probe-pairing"])
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["phone-probe-pairing"])
+    func updatePairingPermission() {
+        LocalPairing.allow(backgrounded && pairing && pairingAttempt?.phase == .awaitingApproval &&
+                           pairingAttempt?.failure == nil && pairingAttempt?.expired() == false)
     }
 
     private static func newChallenge() -> String {

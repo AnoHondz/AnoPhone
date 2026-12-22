@@ -11,13 +11,13 @@ VPN. Keep the app detached from the debugger during the Settings handoff.
 Do not record codes, passcodes, device names or pairing records.
 
 1. Leave Settings on Privacy & Security → Developer Mode. Start a fresh
-   pairing in SkyPhone. Begin timing when the code appears.
+   pairing in SkyPhone. Begin timing at Pairing Started. Verify the advertised name matches the instructions and no six-digit code appears in the app or notifications.
 2. First wait in SkyPhone, then switch to Settings and complete pairing
    promptly. Repeat with 10, 25, 45 and 60 seconds of foreground delay.
    Use Pair again for each new attempt. Check that saving completes and
    control reaches the ready screen, or record any separate preparation step.
 3. Repeat with the delay spent in Settings instead. If iOS ends background
-   execution, check for an explanation and Get a new code. Confirm one tap
+   execution, check for an explanation and Retry pairing. Confirm one tap
    begins a fresh attempt, then verify a quick retry works.
 4. Switch back and forth during a single attempt. Check that an earlier
    background task cannot cancel a later one. Cancel and restart, then verify
@@ -27,8 +27,8 @@ Do not record codes, passcodes, device names or pairing records.
 
 ## Analytics
 
-Filter by build and device runtime. For Pairing Progress, order the phase
-property by starting, codeShown, peerConnected, saving, saved and ready.
+Use Phone Setup Started as the common first-run denominator across builds. Compare Pairing Started to Pairing Saved for enrollment. Filter by build and device runtime. For Pairing Progress, order the phase
+property by starting, awaitingApproval, peerConnected, saving, saved and ready.
 Pairing Failed carries the last phase and a reason. Inspect elapsed_seconds
 and backgrounded for failures. Separate cancellation, iOS expiration and
 post-save preparation from failed authentication. Count starts separately

@@ -10,6 +10,10 @@ cp -R Scripts BuildSupport "$out/"
 rsync -ac --delete --exclude=.git Vendor/idevice/ "$out/Vendor/idevice/"
 cp -R Rust/{Cargo.toml,Cargo.lock,DeviceHubFFI} "$out/Rust/"
 cd "$out"
+# Backport only the optional iOS pairing mode from mh-mobile/idevice
+# 89cdb2409643deabab99999286b4c4d091c7c068. Keep DeviceHub persistence.
+patch --batch --forward -F 0 -p1 < "$project_root/Patches/idevice-same-device.patch"
+cp "$project_root/Patches/local-pairing.rs" Rust/DeviceHubFFI/src/
 python3 - "$project_root" <<'PY'
 import hashlib
 import re
@@ -87,20 +91,7 @@ patch('Vendor/idevice/idevice/src/remote_pairing/rp_pairing_file.rs', [
 ('use rsa::rand_core::OsRng;', 'use rand_core::OsRng;')])
 patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
 ('use rsa::signature::SignerMut as _;', 'use ed25519_dalek::Signer as _;'),
-('    inner: R,\n    host_info: PairableHostInfo,','    inner: R,\n    pending_code: Option<Zeroizing<String>>,\n    host_info: PairableHostInfo,'),
-('            sequence_number: 0,','            pending_code: None,\n            sequence_number: 0,'),
-('    pub fn new(inner: R, host_info: PairableHostInfo) -> Self {','''    pub fn new_code() -> Zeroizing<String> {
-        Zeroizing::new(format!("{:06}", rand::rng().random_range(0..1_000_000)))
-    }
-
-    pub fn with_code(mut self, code: Zeroizing<String>) -> Self {
-        self.pending_code = Some(code);
-        self
-    }
-
-    pub fn new(inner: R, host_info: PairableHostInfo) -> Self {'''),
-('let pin = format!("{:06}", rand::rng().random_range(0..1_000_000));','let pin = self.pending_code.take().unwrap_or_else(Self::new_code);'),
-('deliver_pin_before_m2(pin, pin_callback,','deliver_pin_before_m2(pin.to_string(), pin_callback,')])
+])
 # iOS 27 rejects listapps with NSCocoaError 4865 if these keys are
 # omitted. Name lookup needs neither container access nor container metadata.
 patch('Vendor/idevice/idevice/src/services/core_device/app_service.rs', [
@@ -116,10 +107,25 @@ patch('Vendor/idevice/idevice/src/services/core_device/hid.rs', [
 patch('Rust/DeviceHubFFI/src/protocol.rs',[
 ('tokio::time::sleep(INPUT_TAP_HOLD).await;',
  'tokio::time::sleep(Duration::from_millis(15)).await;'),
-('    emitter.listener_ready(port)?;', '''    emitter.listener_ready(port)?;
-    let code = PairableHost::<RpPairingSocket<TcpStream>>::new_code();
-    emitter.pairing_code(code.to_string())?;'''),
-('let mut host = PairableHost::new(socket, host_info);','let mut host = PairableHost::new(socket, host_info).with_code(code);')])
+('    let (stream, _) = listener.accept().await.map_err(|_| {', '''    #[path = "local-pairing.rs"]
+    mod local_pairing;
+    let stream = loop {
+        let (candidate, _) = listener.accept().await.map_err(|_| {'''),
+('    emitter.phase(DhConnectionPhase::Pairing, DhSessionState::Running)?;', '''        if local_pairing::permitted(&candidate) { break candidate; }
+    };
+    drop(listener);
+    emitter.phase(DhConnectionPhase::Pairing, DhSessionState::Running)?;'''),
+('        alt_irk: *operation.controller.alternate_irk,','''        alt_irk: *operation.controller.alternate_irk,
+        allows_pinless_pairing: true,'''),
+('    let pin_emitter = emitter.clone();',''),
+('''            move |pin| {
+                let pin_emitter = pin_emitter.clone();
+                async move {
+                    pin_emitter
+                        .pairing_code(pin)
+                        .map_err(event_failure_as_idevice)
+                }
+            },''','''            |_| async { Ok(()) },''')])
 # Record only the last completed setup milestone on this host instance.
 patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
 ('''    if let Some(err) = entries.iter().find(|e| e.tlv_type == Tt::ErrorResponse) {
@@ -129,9 +135,10 @@ patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
         )));''',
  '''    if entries.iter().any(|e| e.tlv_type == Tt::ErrorResponse) {
         return Err(RemotePairingError::PairingRejected(String::new()).into());'''),
-('    pending_code: Option<Zeroizing<String>>,', '''    pending_code: Option<Zeroizing<String>>,
-    pub setup_stage: &'static str,'''),
-('            pending_code: None,', '''            pending_code: None,
+('    inner: R,\n    host_info: PairableHostInfo,', '''    inner: R,
+    pub setup_stage: &'static str,
+    host_info: PairableHostInfo,'''),
+('            sequence_number: 0,', '''            sequence_number: 0,
             setup_stage: "pair_setup",'''),
 ('        let m3 = self.recv_pairing_tlv().await?;', '''        self.setup_stage = "pair_setup_sent";
         let m3 = self.recv_pairing_tlv().await?;
@@ -207,5 +214,6 @@ python3 ../../Scripts/enable-quick-launch.py
 mkdir -p Vendor/idevice/idevice/src/services/cryptexd
 patch --batch --forward -F 0 -p1 < "$project_root/Patches/idevice-cryptex.patch"
 cp "$project_root/Patches/pair-setup.rs" "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
+echo "void skyphone_pairing_validator(int (*check)(int));" >> Rust/DeviceHubFFI/include/device_hub_ffi.h
 bash Scripts/build-protocol-xcframework.sh
 rsync -a Rust/Artifacts/DeviceHubFFI.xcframework/ ../devicehub/Rust/Artifacts/DeviceHubFFI.xcframework/

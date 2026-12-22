@@ -19,7 +19,7 @@ final class DiscoveryTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["VPN configuration"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Continue"].exists)
             XCTAssertFalse(app.staticTexts["Turn on Developer Mode"].exists)
-            XCTAssertFalse(app.buttons["Get pairing code"].exists)
+            XCTAssertFalse(app.buttons["Start pairing"].exists)
         }
         openFirstRunSetup()
         app.buttons["Close"].tap()
@@ -48,7 +48,7 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Developer Mode help"].exists)
         app.buttons["Try again"].tap()
         XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Get pairing code"].exists)
+        XCTAssertFalse(app.buttons["Start pairing"].exists)
     }
 
     @MainActor
@@ -105,12 +105,11 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Still missing?"].exists)
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         tap("Continue")
-        XCTAssertTrue(app.buttons["Get pairing code"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Get Settings ready"].exists)
-        XCTAssertTrue(app.staticTexts["Settings → Privacy & Security → Developer Mode"].exists)
+        XCTAssertTrue(app.staticTexts["Approve in Settings"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Privacy & Security → Developer Mode"].exists)
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
-        XCTAssertFalse(app.staticTexts["Enter Passcode"].exists)
-        XCTAssertTrue(app.buttons["Developer Mode missing?"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "^[0-9]{6}$")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["Pairing help"].exists)
         XCTAssertFalse(app.buttons["Restart pairing"].exists)
         XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
     }

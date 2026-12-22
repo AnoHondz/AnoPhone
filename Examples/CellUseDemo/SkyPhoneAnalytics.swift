@@ -98,7 +98,7 @@ enum SkyPhoneAnalytics {
         ]
         if let reason = signal.reason { properties["setup_reason"] = reason }
         let flush: Bool = switch signal {
-        case .step(.entered), .step(.code), .step(.saved), .step(.ready), .blocked, .exited, .background: true
+        case .step(.entered), .step(.approval), .step(.saved), .step(.ready), .blocked, .exited, .background: true
         default: false
         }
         send(name:signal.name, properties:properties, flush:flush)

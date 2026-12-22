@@ -3,7 +3,7 @@ import Foundation
 import PhoneProbeCore
 import UIKit
 
-/// One finite, foreground-initiated pairing operation. Never queue a stale code.
+/// One finite, foreground-initiated pairing operation. Never queue a stale request.
 @MainActor
 final class PairingBackgroundWork {
     private var pendingHandoff: (() -> Void)?
@@ -14,7 +14,7 @@ final class PairingBackgroundWork {
     private let heartbeatInterval: Duration
     // iOS marks a continued task stalled, then expires it, when its progress
     // stops moving (about 35 seconds in 106 and 108). Waiting for someone to
-    // enter the code is real, bounded work, so report time spent in the phase.
+    // approve pairing is real, bounded work, so report time spent in the phase.
     // PairingAttempt still owns the deadline that ends the wait.
     static let unitsPerPhase: Int64 = 60
     static let phases: Int64 = 5
@@ -26,7 +26,7 @@ final class PairingBackgroundWork {
                expired: @escaping @MainActor () -> Void) {
         finish(success: false)
         phase = .starting
-        // Reading the code can take longer than the grant. Request once when
+        // Reading instructions can take longer than the grant. Request once when
         // leaving the foreground, while this user-initiated pairing is in flight.
         pendingHandoff = { [weak self] in
             self?.submit(journey: journey, granted: granted, expired: expired)
@@ -34,9 +34,9 @@ final class PairingBackgroundWork {
     }
 
     func prepareForSettings() {
-        // Permission sheets can make the app inactive before there is a code.
+        // Permission sheets can make the app inactive before the service is ready.
         // Keep the one-shot request armed for the actual Settings handoff.
-        guard phase == .codeShown || phase == .peerConnected,
+        guard phase == .awaitingApproval || phase == .peerConnected,
               UIApplication.shared.applicationState != .background else { return }
         let request = pendingHandoff
         pendingHandoff = nil
@@ -98,10 +98,10 @@ final class PairingBackgroundWork {
 
     func update(_ next: PairingAttempt.Phase) {
         phase = next
-        // A code may arrive between resign-active and entering background.
+        // Advertising may start between resign-active and entering background.
         // Already in background, use the short lease and retain the request
         // for a later foreground handoff of the same live challenge.
-        if next == .codeShown, UIApplication.shared.applicationState == .inactive { prepareForSettings() }
+        if next == .awaitingApproval, UIApplication.shared.applicationState == .inactive { prepareForSettings() }
         guard let task else { return }
         let status = Self.status(next)
         task.updateTitle("Pairing with SkyPhone", subtitle: status.1)
@@ -112,7 +112,7 @@ final class PairingBackgroundWork {
     private static func status(_ phase: PairingAttempt.Phase) -> (Int64, String) {
         switch phase {
         case .starting: (1, "Starting pairing")
-        case .codeShown: (2, "Open Developer Mode in Settings")
+        case .awaitingApproval: (2, "Open Developer Mode in Settings")
         case .peerConnected: (3, "Complete pairing in Settings")
         case .saving: (4, "Saving pairing")
         case .saved, .ready: (5, "Pairing saved")

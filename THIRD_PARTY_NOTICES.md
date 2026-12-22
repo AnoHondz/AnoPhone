@@ -10,6 +10,9 @@ of the pinned upstream license is also in this repository's Licenses directory.
 Device Hub includes a patched
 MIT-licensed idevice library, copyright Jackson Coxson and contributors.
 
+`Patches/idevice-same-device.patch` adapts the optional PIN-less mode from
+[mh-mobile/idevice](https://github.com/mh-mobile/idevice/tree/89cdb2409643deabab99999286b4c4d091c7c068) under the same MIT license.
+
 `Patches/idevice-cryptex.patch` adapts the Cryptex1, RemoteXPC and TSS code
 from [idevice 49e9584](https://github.com/jkcoxson/idevice/tree/49e95846aede47a819177fcd51fcfbf92f1087a1)
 under the same MIT license. SkyPhone uses HTTPS for Apple personalization.

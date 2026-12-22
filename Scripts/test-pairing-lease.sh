@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/Lease.swift" <<'SWIFT'
 import Foundation
 
+enum LocalPairing { static func allow(_ enabled:Bool) { precondition(!enabled) } }
 enum UIBackgroundTaskIdentifier { case invalid, granted }
 @MainActor final class UIApplication {
     static let shared = UIApplication()
@@ -73,7 +74,7 @@ cat >> "$tmp/Lease.swift" <<'SWIFT'
         for _ in 0..<100 where app.ends == 1 { await Task.yield() }
         precondition(app.ends == 2 && expired.pairingAttempt?.failure == .backgroundExpired)
         let pending = Model()
-        _ = pending.pairingAttempt?.advance(to:.codeShown)
+        _ = pending.pairingAttempt?.advance(to:.awaitingApproval)
         _ = pending.pairingAttempt?.advance(to:.saving)
         pending.backgrounded = true
         pending.begin()

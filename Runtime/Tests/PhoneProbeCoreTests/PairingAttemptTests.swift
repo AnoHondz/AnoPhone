@@ -2,11 +2,11 @@ import Testing
 import PhoneProbeCore
 
 @Test(arguments: [10, 20, 25, 45, 60, 119])
-func codeEntryDoesNotCancelSaving(seconds: Int) {
+func approvalDoesNotCancelSaving(seconds: Int) {
     let start = ContinuousClock.now
     var attempt = PairingAttempt(now: start)
     let shown = start + .seconds(18)
-    #expect(attempt.advance(to: .codeShown, now: shown) == true)
+    #expect(attempt.advance(to: .awaitingApproval, now: shown) == true)
     let connected = shown + .seconds(seconds)
     #expect(!attempt.expired(at: connected))
     #expect(attempt.advance(to: .peerConnected, now: connected) == true)
@@ -24,9 +24,9 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
     var attempt = PairingAttempt(now: start)
     #expect(attempt.expired(at: start + .seconds(20)))
     #expect(attempt.fail(.timedOut) == true)
-    #expect(attempt.advance(to: .codeShown) == false)
+    #expect(attempt.advance(to: .awaitingApproval) == false)
     attempt = PairingAttempt(now: start)
-    #expect(attempt.advance(to: .codeShown, now: start) == true)
+    #expect(attempt.advance(to: .awaitingApproval, now: start) == true)
     #expect(attempt.expired(at: start + .seconds(120)))
     #expect(attempt.advance(to: .peerConnected, now: start + .seconds(5)) == true)
     #expect(attempt.advance(to: .peerConnected, now: start + .seconds(100)) == false)
@@ -41,7 +41,7 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
 @Test func savingWithoutSecondCallbackDoesNotReuseStartupTimeout() {
     let start = ContinuousClock.now
     var attempt = PairingAttempt(now: start)
-    #expect(attempt.advance(to: .codeShown, now: start + .seconds(1)) == true)
+    #expect(attempt.advance(to: .awaitingApproval, now: start + .seconds(1)) == true)
     #expect(attempt.advance(to: .saving, now: start + .seconds(25)) == true)
     #expect(!attempt.expired(at: start + .milliseconds(25_250)))
     #expect(attempt.advance(to: .saved, now: start + .seconds(26)) == true)
@@ -50,21 +50,21 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
     #expect(attempt.advance(to: .ready) == false)
 }
 
-@Test func refreshOnlyAfterAnIssuedCodeExpires() {
-    for phase in [PairingAttempt.Phase.starting, .codeShown, .peerConnected, .saving, .saved] {
+@Test func retryOnlyAfterApprovalWindowExpires() {
+    for phase in [PairingAttempt.Phase.starting, .awaitingApproval, .peerConnected, .saving, .saved] {
         for reason in [PairingAttempt.Failure.cancelled, .developerModeRetry, .backgroundDenied, .backgroundExpired, .rejected, .timedOut] {
             var attempt = PairingAttempt()
-            for step in [PairingAttempt.Phase.codeShown, .peerConnected, .saving, .saved] {
+            for step in [PairingAttempt.Phase.awaitingApproval, .peerConnected, .saving, .saved] {
                 if attempt.phase == phase { break }
                 #expect(attempt.advance(to: step) == true)
             }
-            let waiting = phase == .codeShown || phase == .peerConnected
+            let waiting = phase == .awaitingApproval || phase == .peerConnected
             #expect(attempt.canRetryDeveloperMode == waiting)
-            #expect(!attempt.canRefreshCode)
+            #expect(!attempt.canRetryPairing)
             #expect(attempt.fail(reason) == true)
             #expect(!attempt.canRetryDeveloperMode)
-            let eligible = (reason == .backgroundDenied || reason == .backgroundExpired || reason == .timedOut) && (phase == .codeShown || phase == .peerConnected)
-            #expect(attempt.canRefreshCode == eligible)
+            let eligible = (reason == .backgroundDenied || reason == .backgroundExpired || reason == .timedOut) && (phase == .awaitingApproval || phase == .peerConnected)
+            #expect(attempt.canRetryPairing == eligible)
         }
     }
 }
@@ -72,7 +72,7 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
 @Test func continuedPairingWaitsForSettingsOnlyWhenGranted() {
     let start = ContinuousClock.now
     var attempt = PairingAttempt(now: start)
-    #expect(attempt.advance(to: .codeShown, now: start) == true)
+    #expect(attempt.advance(to: .awaitingApproval, now: start) == true)
     #expect(attempt.expired(at: start + .seconds(120)))
     attempt.continuedProcessingGranted = true
     for delay in [30, 60, 90, 120, 149] {
@@ -88,7 +88,7 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
 
 @Test func firstCancellationSourceSurvivesCleanup() {
     var attempt = PairingAttempt(now: .now)
-    #expect(attempt.advance(to: .codeShown, now: .now) == true)
+    #expect(attempt.advance(to: .awaitingApproval, now: .now) == true)
     #expect(attempt.fail(.cancelled, cancellationSource: .restart) == true)
     #expect(attempt.fail(.cancelled) == false)
     #expect(attempt.cancellationSource == .restart)

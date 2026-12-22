@@ -2,7 +2,7 @@
 /// No pairing codes, device names, transport messages or pairing records.
 public struct PairingAttempt: Sendable {
     public enum Phase: String, Sendable {
-        case starting, codeShown, peerConnected, saving, saved, ready
+        case starting, awaitingApproval, peerConnected, saving, saved, ready
     }
     public enum CancellationSource: String, Sendable {
         case restart, setupClosed, cleanup, taskCancelled
@@ -26,11 +26,11 @@ public struct PairingAttempt: Sendable {
     }
 
     public var canRetryDeveloperMode: Bool {
-        failure == nil && (phase == .codeShown || phase == .peerConnected)
+        failure == nil && (phase == .awaitingApproval || phase == .peerConnected)
     }
 
-    public var canRefreshCode: Bool {
-        (failure == .backgroundDenied || failure == .backgroundExpired || failure == .timedOut) && (phase == .codeShown || phase == .peerConnected)
+    public var canRetryPairing: Bool {
+        (failure == .backgroundDenied || failure == .backgroundExpired || failure == .timedOut) && (phase == .awaitingApproval || phase == .peerConnected)
     }
 
     public func elapsed(at now: ContinuousClock.Instant = .now) -> Int {
@@ -42,9 +42,9 @@ public struct PairingAttempt: Sendable {
         let duration = phaseStart.duration(to: now)
         switch phase {
         case .starting: return duration >= .seconds(20)
-        case .codeShown, .peerConnected: return duration >= .seconds(continuedProcessingGranted ? 150 : 120)
+        case .awaitingApproval, .peerConnected: return duration >= .seconds(continuedProcessingGranted ? 150 : 120)
         // DeviceHub owns the persistence deadline. Never tear down a write
-        // because the UI hid the code or the user spent time in Settings.
+        // because the UI changed or the user spent time in Settings.
         case .saving, .saved, .ready: return false
         }
     }
@@ -52,8 +52,8 @@ public struct PairingAttempt: Sendable {
     public mutating func advance(to next: Phase, now: ContinuousClock.Instant = .now) -> Bool {
         guard failure == nil else { return false }
         switch (phase, next) {
-        case (.starting, .codeShown), (.codeShown, .peerConnected),
-             (.codeShown, .saving), (.peerConnected, .saving),
+        case (.starting, .awaitingApproval), (.awaitingApproval, .peerConnected),
+             (.awaitingApproval, .saving), (.peerConnected, .saving),
              (.saving, .saved), (.saved, .ready):
             phase = next
             phaseStart = now
