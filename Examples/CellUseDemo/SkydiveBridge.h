@@ -1,5 +1,4 @@
 #import "SkydiveAudio.h"
-#include "TrojanWire.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
