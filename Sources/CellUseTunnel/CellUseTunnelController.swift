@@ -11,6 +11,9 @@ public final class CellUseTunnelController {
     private var manager: NETunnelProviderManager?
     private var busy = false
     private var cancelled = false
+    /// Changes only when an explicit connect starts our own tunnel. Reading
+    /// the initial status alone misses profiles already running at cold launch.
+    public private(set) var manualStartGeneration: UInt64 = 0
 
     public init(providerBundleIdentifier: String) {
         self.providerBundleIdentifier = providerBundleIdentifier
@@ -44,8 +47,6 @@ public final class CellUseTunnelController {
         guard matches.count <= 1 else { throw TunnelError.invalidConfiguration }
         let manager = matches.first ?? NETunnelProviderManager()
         self.manager = manager
-        let existing = manager.protocolConfiguration as? NETunnelProviderProtocol
-        let existingConfiguration = try? TunnelConfiguration(providerValues: existing?.providerConfiguration)
         // A previous connection can still be stopping when the host retries.
         // Wait for that same profile rather than asking the user to retry again.
         if manager.connection.status == .disconnecting {
@@ -56,25 +57,22 @@ public final class CellUseTunnelController {
                 try await Task.sleep(for: .milliseconds(150))
             }
         }
-        let state = manager.connection.status
-        if state == .connected || state == .connecting || state == .reasserting {
-            guard existingConfiguration == configuration else { throw TunnelError.configurationInUse }
-            try await waitUntilConnected(manager)
-            return
-        }
-        guard state != .disconnecting else { throw TunnelError.operationInProgress }
-
-        if configuration == .standard {
-            let shared = await ExistingLocalRoute.verify()
-            try checkCancellation()
-            if let shared {
-                sharedRoute = shared
-                return
-            }
-        }
-        // Only ask after our own connected profile and verified reuse were ruled out.
-        // A compatible tunnel that stopped reflecting packets still needs consent.
-        let approval = try await VPNRoutePolicy.authorize(ExistingLocalRoute.activeTunnels(), confirm: confirmSwitch)
+        guard let approval = try await VPNRoutePolicy.resolve(
+            candidates: ExistingLocalRoute.activeTunnels,
+            reuse: {
+                try self.checkCancellation()
+                if try await self.reuseOwnProfile(manager, matching: configuration) { return true }
+                guard configuration == .standard else { return false }
+                let shared = await ExistingLocalRoute.verify()
+                try self.checkCancellation()
+                // Status can change while the round-trip probe is in flight.
+                if try await self.reuseOwnProfile(manager, matching: configuration) { return true }
+                guard let shared else { return false }
+                self.sharedRoute = shared
+                return true
+            },
+            confirm: confirmSwitch
+        ) else { return }
         try checkCancellation()
         guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         let tunnel = NETunnelProviderProtocol()
@@ -94,11 +92,27 @@ public final class CellUseTunnelController {
         // iOS can spend an arbitrary time in the profile permission dialog.
         guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         try manager.connection.startVPNTunnel()
+        manualStartGeneration &+= 1
         do {
             try await waitUntilConnected(manager)
         } catch {
             manager.connection.stopVPNTunnel()
             throw error
+        }
+    }
+
+    private func reuseOwnProfile(_ manager: NETunnelProviderManager,
+                                 matching configuration: TunnelConfiguration) async throws -> Bool {
+        switch manager.connection.status {
+        case .connected, .connecting, .reasserting:
+            let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol
+            guard tunnel?.providerBundleIdentifier == providerBundleIdentifier,
+                  (try? TunnelConfiguration(providerValues: tunnel?.providerConfiguration)) == configuration
+            else { throw TunnelError.configurationInUse }
+            try await waitUntilConnected(manager)
+            return true
+        case .disconnecting: throw TunnelError.operationInProgress
+        default: return false
         }
     }
 

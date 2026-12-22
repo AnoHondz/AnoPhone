@@ -1178,7 +1178,7 @@ private struct PhoneTapCheck: View {
         }
         SkyPhoneAnalytics.tapCheck("started")
         defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed")) }
-        let keepVPN = model.localConnection.status == .connected
+        let previousStart = model.localConnection.manualStartGeneration
         status = "Connecting to this iPhone…"
         do {
             try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
@@ -1211,6 +1211,10 @@ private struct PhoneTapCheck: View {
         }
         model.cancelSelfTap()
         if !model.closing { await model.stop() }
-        if !keepVPN { model.localConnection.disconnect() }
+        // A successful tap hands a working route to Start session. Never
+        // tear down a reused route or a profile restored on cold launch.
+        if !passed && model.localConnection.manualStartGeneration != previousStart {
+            model.localConnection.disconnect()
+        }
     }
 }
