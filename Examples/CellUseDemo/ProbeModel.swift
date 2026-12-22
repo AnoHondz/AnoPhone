@@ -83,7 +83,7 @@ final class ProbeModel {
 
     // Match the exact Settings row without exposing the phone name, a device
     // identifier, or any part of the secret. This label is not authentication.
-    let pairingHostName = PairingHostLabel.load()
+    private(set) var pairingHostName = PairingHostLabel.base
     private(set) var advertising = false
     private(set) var pairedNow = false
     private(set) var justPairedDevice: DeviceSummary?
@@ -388,8 +388,8 @@ final class ProbeModel {
         await configureClient()
     }
 
-    @ObservationIgnored private var freshClient: ((UUID?) -> DeviceHubClient)?
-    func restartPhoneDiscovery() async throws {
+    @ObservationIgnored private var freshClient: ((UUID?, String) throws -> DeviceHubClient)?
+    func restartPhoneDiscovery(hostName: String? = nil) async throws {
         guard canStart, !backgrounded, let freshClient else { return }
         let observer = routeDiagnostics
         await availability.stop()
@@ -401,7 +401,9 @@ final class ProbeModel {
         let discoveryID = await observer.replaceDiscovery()
         // Keep the idle client in sync even if Stop arrived during the actor hop.
         guard observer === routeDiagnostics else { return }
-        client = freshClient(discoveryID)
+        let name = hostName ?? pairingHostName
+        client = try freshClient(discoveryID, name)
+        pairingHostName = name
         try Task.checkCancellation()
         guard canStart, !backgrounded, !discoveryStoppedByUser else { return }
         startDiscovery()
@@ -425,17 +427,17 @@ final class ProbeModel {
             // Use only the screenshot service. Starting the display stream
             // coincided with loss of microphone input across apps on iOS.
             let base = try NativeSessionClient.deviceHubLive(probeScreenshots: true)
-            let configuration = try DeviceHubTransportConfiguration(
-                controllerDisplayName: pairingHostName, controllerModel: "Mac17,7",
-                remoteTargetPolicy: .authenticatedDevices)
             let vault = pairingVault
-            let makeClient = { (id: UUID?) in
+            let makeClient = { (id: UUID?, name: String) throws -> DeviceHubClient in
+                let configuration = try DeviceHubTransportConfiguration(
+                    controllerDisplayName: name, controllerModel: "Mac17,7",
+                    remoteTargetPolicy: .authenticatedDevices)
                 let native = RoutedNativeClient.wrap(base, route: route, diagnostics: routeRecorder, discoveryID: id)
                 return DeviceHubClient.live(nativeSessions: native, configuration: configuration,
                     diagnostics: diagnostics.recorder, pairingPersistence: vault)
             }
             freshClient = makeClient
-            client = makeClient(nil)
+            client = try makeClient(nil, pairingHostName)
             devices = try await client!.pairedDevices()
             initialized = true
             message = "Keep LocalDevVPN enabled. Your saved pairing will be verified through the selected route."

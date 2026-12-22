@@ -47,6 +47,7 @@ struct PhoneSetup: View {
     @State private var returningFromNetworkSettings = false
     @State private var needsReplacementCode = false
     @State private var handoff = SetupJourney.Handoff()
+    @State private var nearbyHosts: NWBrowser?
     @State private var refreshedCode = false
     @State private var showModeHelp = false
     // Only the user can confirm the switch. A Bonjour result is not that confirmation.
@@ -250,7 +251,14 @@ struct PhoneSetup: View {
                 retryDiscovery(.discoveryRetry)
             }
         }
+        // Browse during the instructions, without adding a delay to code issuance.
+        .onChange(of: phase == .active && (pairingStep || stage == .expired), initial: true) { _, needed in
+            nearbyHosts?.cancel()
+            nearbyHosts = needed ? PairingHostLabel.browse() : nil
+        }
         .onDisappear {
+            nearbyHosts?.cancel()
+            nearbyHosts = nil
             if !showModeHelp && !tools && !showingFeedback { journey.record(.exited) }
             if stage == .reveal { endDiscovery() }
         }
@@ -761,8 +769,24 @@ struct PhoneSetup: View {
         journey.record(.step(.pairing))
         stage = .pairing
         guard model.canStart else { journey.record(.blocked(.busy)); fail("Please wait a moment and try again.",pair:true); return }
-        model.startPairing(journey:journey)
+        let hosts = PairingHostLabel.hosts(in: nearbyHosts)
         work = Task {
+            // Freeze the advertised name and the Settings instructions together.
+            var name = PairingHostLabel.base
+            if !hosts.isEmpty, let own = try? await model.pairingServiceName() {
+                name = PairingHostLabel.choose(ownService: own, hosts: hosts)
+            }
+            guard !Task.isCancelled, stage == .pairing else { return }
+            if name != model.pairingHostName {
+                try? await model.restartPhoneDiscovery(hostName: name)
+            }
+            guard !Task.isCancelled, stage == .pairing else { return }
+            guard model.canStart, model.pairingHostName == name else {
+                journey.record(.blocked(.busy))
+                fail("Please wait a moment and try again.", pair:true)
+                return
+            }
+            model.startPairing(journey:journey)
             while model.pairing {
                 guard !Task.isCancelled else { return }
                 if model.pairingAttempt?.expired() == true {
