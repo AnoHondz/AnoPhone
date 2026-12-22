@@ -126,6 +126,22 @@ async fn connection_reuse_and_timeout() {
     }
     assert_eq!(REQUESTS.load(SeqCst), 7);
     assert_eq!(CONNECTIONS.load(SeqCst), 2);
+    let stage = |bytes: &[u8]| unsafe { skyphone_stage_text(bytes.as_ptr(), bytes.len()) };
+    for invalid in [b"".as_slice(), b"a\nb", b"a\0b", &[0xff], &[b'a';4097]] {
+        assert_eq!(stage(invalid), 0);
+    }
+    let text = "Café 東京 👋".as_bytes();
+    let id = stage(text);
+    assert_ne!(id, 0);
+    assert_eq!(skydive_launch_begin(1), 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(id,true),1);
+    assert_eq!(PASTES.load(SeqCst),1);
+    let cancelled = stage(text);
+    assert_ne!(cancelled,0);
+    skydive_launch_poll(cancelled,true);
+    tokio::task::yield_now().await;
+    assert_eq!(PASTES.load(SeqCst),1);
     // The capture loop drops the launch worker on suspension. A pending
     // request must neither survive that drop nor wake up in its replacement.
     let queued = skydive_launch_begin(1);
@@ -145,4 +161,11 @@ async fn connection_reuse_and_timeout() {
     assert_eq!(REQUESTS.load(SeqCst), 8);
     replacement.abort();
     let _ = replacement.await;
+}
+
+static PASTES: AtomicUsize = AtomicUsize::new(0);
+async fn stage_text(_: &mut tcp::handle::AdapterHandle, _: &mut RsdHandshake, _: u64, text: &str) -> Result<(), ()> {
+    assert_eq!(text, "Café 東京 👋");
+    PASTES.fetch_add(1, SeqCst);
+    Ok(())
 }

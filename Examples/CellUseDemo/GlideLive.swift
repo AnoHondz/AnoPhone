@@ -1144,19 +1144,29 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     // Keep partial gestures and text out of the next actionable view.
                     actionInFlight = true
                     defer { actionInFlight = false }
-                    try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:{
+                    let contextIsValid = { @MainActor in
                         self.transition == current && self.streaming && self.leftApp && model.backgrounded && model.inputReady &&
                         // Publication is frozen until delivery completes. Validate the
                         // latest capture, including orientation and input revision.
                         model.session?.id == device.id && model.latestFrame.map(self.valid) == true
-                    },send:{ event in
-                        let command = try geometry.command(for:event)
-                        if case .character = event {
-                            try await KeyRelease.send { try await device.command(command) }
-                        } else {
-                            try await device.command(command)
+                     }
+                    if case let .typeText(text) = action, LiveText.needsPaste(text) {
+                        guard contextIsValid() else { throw GlideError("Screen changed.") }
+                        try await PairedLauncher.stageText(text)
+                        guard contextIsValid() else { throw GlideError("Screen changed.") }
+                        try await KeyRelease.send {
+                            try await device.command(.keyTap(.character("v"), modifiers: [.command]))
                         }
-                    })
+                    } else {
+                        try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:contextIsValid,send:{ event in
+                            let command = try geometry.command(for:event)
+                            if case .character = event {
+                                try await KeyRelease.send { try await device.command(command) }
+                            } else {
+                                try await device.command(command)
+                            }
+                        })
+                    }
                     try Task.checkCancellation()
                     inputs += 1; lastAction = Date()
                 }

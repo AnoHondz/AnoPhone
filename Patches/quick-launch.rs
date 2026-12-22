@@ -32,6 +32,7 @@ mod quick_launch {
     enum Target {
         Fixed(&'static str),
         DisplayName(String),
+        Paste(String),
     }
     static SLOT: Mutex<(bool, u64, Option<Request>)> = Mutex::new((false, 0, None));
 
@@ -109,6 +110,16 @@ mod quick_launch {
         enqueue(Target::DisplayName(key))
     }
 
+    /// # Safety
+    /// The caller provides length readable UTF-8 bytes for this call only.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn skyphone_stage_text(bytes: *const u8, length: usize) -> u64 {
+        if bytes.is_null() || !(1..=4096).contains(&length) { return 0; }
+        let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, length) }) else { return 0 };
+        if text.chars().any(char::is_control) { return 0; }
+        enqueue(Target::Paste(text.to_owned()))
+    }
+
     fn enqueue(target: Target) -> u64 {
         let Ok(mut slot) = SLOT.lock() else { return 0 };
         if !slot.0 || slot.2.is_some() { return 0; }
@@ -174,6 +185,12 @@ mod quick_launch {
             }
             WAKE.notified().await;
             let Some((id, target)) = owner.next() else { continue };
+            if let Target::Paste(text) = &target {
+                let staged = timeout(Duration::from_millis(1500),
+                    super::stage_text(&mut adapter, &mut handshake, id, text)).await;
+                finish(id, if matches!(staged, Ok(Ok(()))) { 1 } else { -2 });
+                continue;
+            }
             let Some(active) = client.as_mut() else {
                 finish(id, -2);
                 continue;
@@ -181,6 +198,7 @@ mod quick_launch {
             let status = timeout(Duration::from_millis(2500), async {
                 let apps;
                 let bundle = match &target {
+                    Target::Paste(_) => unreachable!(),
                     Target::Fixed(bundle) => *bundle,
                     Target::DisplayName(name) => {
                         let Ok(installed) = active.list_apps(false, true, false, false, true).await else {

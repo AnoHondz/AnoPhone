@@ -1,6 +1,19 @@
 import Foundation
 import CellUse
 
+// Only the live keyboard can paste. The supervised probe keeps its ASCII limit.
+enum LiveText {
+    static func accepts(_ text: String) -> Bool {
+        (1...4096).contains(text.utf8.count) &&
+        !text.unicodeScalars.contains { $0.properties.generalCategory == .control ||
+            $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator }
+    }
+
+    static func needsPaste(_ text: String) -> Bool {
+        PhoneAction.typeText(text).inputValidationError != nil
+    }
+}
+
 struct GlideCursor {
     let width: Int
     let height: Int
@@ -148,13 +161,12 @@ struct GlideCursor {
             return .swipe(fromX:0.5,fromY:0.3,toX:0.5,toY:0.77,duration:0.3)
         case "computer.press":
             guard let value = command["character"] as? String, value.count == 1,
-                  PhoneAction.typeText(value).inputValidationError == nil else { throw invalid }
+                  LiveText.accepts(value) else { throw invalid }
             return .typeText(value)
         case "computer.text":
             guard !QuickLaunch.reserved(command) else { throw invalid }
-            let action = PhoneAction.typeText(command["text"] as? String ?? "")
-            guard action.inputValidationError == nil else { throw invalid }
-            return action
+            guard let text = command["text"] as? String, LiveText.accepts(text) else { throw invalid }
+            return .typeText(text)
         case "computer.release":
             defer { dragStart = nil }
             guard let start = dragStart, let x, let y else { return nil }

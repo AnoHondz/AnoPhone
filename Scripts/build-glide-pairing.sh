@@ -209,10 +209,21 @@ p=Path('Scripts/build-protocol-xcframework.sh')
 s=p.read_text().replace('python3 "$REPOSITORY_ROOT/BuildSupport/bootstrap_idevice.py"','')
 p.write_text(s)
 PY
+cp "$project_root/Patches/foreground.rs" Rust/DeviceHubFFI/src/
+patch --batch --forward -F 0 -p1 < "$project_root/Patches/control-loop.patch"
 python3 ../../Scripts/enable-quick-launch.py
 # Backport iOS 27 Cryptex1 support only in the disposable build tree.
 mkdir -p Vendor/idevice/idevice/src/services/cryptexd
 patch --batch --forward -F 0 -p1 < "$project_root/Patches/idevice-cryptex.patch"
+cp -R "$project_root/Patches/Context" Rust/
+python3 - <<'PYTHON'
+from pathlib import Path
+manifest = Path('Rust/DeviceHubFFI/Cargo.toml')
+text = manifest.read_text()
+assert text.count('[dependencies]') == 1
+manifest.write_text(text.replace('[dependencies]', '[dependencies]\nictl-ax = { path = "../Context" }'))
+PYTHON
+patch --batch --forward -F 0 -p1 < "$project_root/Patches/context-lock.patch"
 cp "$project_root/Patches/pair-setup.rs" "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
 echo "void skyphone_pairing_validator(int (*check)(int));" >> Rust/DeviceHubFFI/include/device_hub_ffi.h
 bash Scripts/build-protocol-xcframework.sh

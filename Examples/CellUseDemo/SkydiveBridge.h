@@ -12,3 +12,4 @@ int32_t skydive_launch_ms(uint64_t request, bool service);
 void skydive_watch_launch(uint64_t request, void (*callback)(uint64_t));
 bool skydive_track_key(uint64_t request, void (*callback)(uint64_t, bool));
 void skydive_cancel_key(uint64_t request);
+uint64_t skyphone_stage_text(const uint8_t *bytes, size_t length);

@@ -389,7 +389,7 @@ struct SessionVault: SessionStorage {
         \(launch)
         For visual navigation to another app from SkyPhone, issue computer.press with key home and wait for the Home Screen.
         Carry out the complete spoken request, including follow-up steps after opening an app.
-        Coordinates are absolute image pixels from the top left. A left click taps. Drag to swipe. Use computer.text for short ASCII text.
+        Coordinates are absolute image pixels from the top left. A left click taps. Drag to swipe. Use computer.text for single-line Unicode text up to 4096 UTF-8 bytes. Long or non-ASCII text replaces the clipboard. Never type secrets or submit implicitly.
         For vertical lists use computer.scroll instead of drags. Use negative dy for later rows, positive for earlier.
         Use one step at a time: magnitude 2 for a fine correction (8%), 8 for normal (25%), 20 for far (64%).
         When asked to go to the beginning of a photo library or list, navigate toward earlier items using positive dy. Never tap the system status bar. If already at the beginning, stop. If the intended collection is unclear, ask which one.
