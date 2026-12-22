@@ -37,10 +37,8 @@ struct GlideHome: View {
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
     @State private var setup = false
     @State private var localTest = false
-    private var setupFirst: Bool { !account.signedIn && !canStart && !signInFirst }
     @State private var finishingSetup = false
-    @State private var signInFirst = false
-    private var choosingLogin: Bool { !account.signedIn && !account.busy && !setupFirst }
+    private var choosingLogin: Bool { !account.signedIn && !account.busy }
     private var connectedBeforeSetup: Bool {
         account.signedIn && !canStart && account.availability == .available && !account.checkingAccess &&
         !account.skydiveAccessDenied && !account.needsAccessDecision && !live.active && reconnect == nil
@@ -94,7 +92,7 @@ struct GlideHome: View {
     private var skipArrival: Bool {
         account.checkingAccess || account.availability != nil ||
         reduceMotion || textSize.isAccessibilitySize || showsReply || live.active ||
-        reconnect != nil || settings || setup || share || signInFirst || SkydiveLaunch.shared.pending != nil
+        reconnect != nil || settings || setup || share || SkydiveLaunch.shared.pending != nil
     }
 
     private var title: String {
@@ -115,7 +113,7 @@ struct GlideHome: View {
         }
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
-        if !account.signedIn { return setupFirst ? "Set up phone control" : "Connect ChatGPT" }
+        if !account.signedIn { return "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
         if connectedBeforeSetup { return "ChatGPT connected" }
         if account.skydiveAccessDenied { return "Session declined" }
@@ -133,8 +131,7 @@ struct GlideHome: View {
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
         }
         if !account.signedIn {
-            if choosingLogin { return "Choose the account you want to use with SkyPhone." }
-            return "Pair this iPhone first. You’ll need a ChatGPT account with Skydive access to start a session."
+            return canStart ? "Choose the account you want to use with SkyPhone." : "Sign in to check your Skydive access before setting up phone control."
         }
         if connectedBeforeSetup { return "Set up phone control to start using voice commands." }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
@@ -168,7 +165,7 @@ struct GlideHome: View {
     private var actionTitle: String {
         if reconnect != nil { return "Cancel" }
         if account.busy { return "Cancel sign-in" }
-        if !account.signedIn { return choosingLogin ? "Continue with ChatGPT" : "Set up phone control" }
+        if !account.signedIn { return "Continue with ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking access…" }
         if account.skydiveAccessDenied { return "Check access again" }
         if account.availability == .unavailable { return "Switch ChatGPT account" }
@@ -178,7 +175,7 @@ struct GlideHome: View {
 
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
-        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest, !signInFirst,
+        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
@@ -212,8 +209,8 @@ struct GlideHome: View {
     }
 
     private func beginSharing(fromShortcut: Bool) {
-        if setupFirst { setup = true }
-        else if !account.signedIn {
+        // Check access on the current network before starting phone or VPN setup.
+        if !account.signedIn {
             // A shortcut may surface login but must never initiate authorization.
             if !fromShortcut { startLogin(usingCode:false) }
         }
@@ -333,11 +330,7 @@ struct GlideHome: View {
                 HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("SkyPhone") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
                     .overlay(alignment:.topLeading) {
-                        if signInFirst && choosingLogin {
-                            Button { signInFirst = false; problem = "" } label: {
-                                Image(systemName:"chevron.left").font(.title3).padding(12)
-                            }.accessibilityLabel("Back to phone setup").padding(.top,14)
-                        } else if account.signedIn {
+                        if account.signedIn {
                             Button { inbox.open() } label: {
                                 Image(systemName:"bubble.left.and.text.bubble.right").font(.title3).padding(12)
                             }.accessibilityLabel("Replies").padding(.top,14).disabled(reconnect != nil)
@@ -526,15 +519,11 @@ struct GlideHome: View {
                         }
                     }
                 }
-                if !live.active && !account.busy && !account.signedIn {
-                    if choosingLogin {
-                        Button("Sign in with a code instead") { startLogin(usingCode:true) }
-                            .font(.subheadline).frame(minHeight:44).padding(.top,8)
-                        if canStart {
-                            Button("Test phone control") { localTest = true }.frame(minHeight:44)
-                        }
-                    } else {
-                        Button("Sign in first") { signInFirst = true }.frame(minHeight:44)
+                if !live.active && choosingLogin {
+                    Button("Sign in with a code instead") { startLogin(usingCode:true) }
+                        .font(.subheadline).frame(minHeight:44).padding(.top,8)
+                    if canStart {
+                        Button("Test phone control") { localTest = true }.frame(minHeight:44)
                     }
                 } else if connectedBeforeSetup {
                     Button("Use a different account") { confirmAccountSwitch = true }.frame(minHeight:44)
@@ -586,8 +575,7 @@ struct GlideHome: View {
             if !active { returnedFromSession = false }
         }
         .onChange(of:account.signedIn) { _, signedIn in
-            if signedIn { signInFirst = false }
-            else {
+            if !signedIn {
                 inbox.presented = false
                 inbox.clear()
                 live.clearSessionMessage()
@@ -646,7 +634,6 @@ struct GlideHome: View {
             Button("Sign out",role:.destructive) {
                 do {
                     try account.logout()
-                    signInFirst = !canStart
                     shortcutConsent = false
                     problem = ""
                 } catch {
