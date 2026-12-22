@@ -1201,6 +1201,13 @@ private struct PhoneTapCheck: View {
                     if !status.isEmpty {
                         Text(status).accessibilityIdentifier("settings.tapResult")
                     }
+                }
+                .padding(24)
+                .padding(.top, 36)
+                .multilineTextAlignment(.center)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 16) {
                     Button {
                         passed = false
                         interrupted = false
@@ -1214,7 +1221,10 @@ private struct PhoneTapCheck: View {
                     .disabled(running || phase != .active)
                     Text("Screen capture stays on this iPhone. This test uses the local VPN without starting ChatGPT.")
                         .foregroundStyle(.secondary).font(.footnote)
-                }.padding(24).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .multilineTextAlignment(.center)
             }
             .background(LinearGradient(colors: [.cyan.opacity(0.12), .blue.opacity(0.06), .clear],
                                         startPoint: .top, endPoint: .bottom).ignoresSafeArea())

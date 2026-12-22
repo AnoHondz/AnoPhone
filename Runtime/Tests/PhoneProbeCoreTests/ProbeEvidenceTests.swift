@@ -49,10 +49,10 @@ import Testing
 }
 
 @Test func challengeMustMatchWholeRandomMarker() {
-    let marker = "PROBEABCD23456789"
-    #expect(ProbeChecks.containsChallenge(["PROBE ABCD 23456789"], challenge: marker))
-    #expect(!ProbeChecks.containsChallenge(["PROBE ABCD 23456780"], challenge: marker))
-    #expect(!ProbeChecks.containsChallenge([marker], challenge: "PROBE"))
+    let marker = "ABCD23456789"
+    #expect(ProbeChecks.containsChallenge(["ABCD 2345 6789"], challenge: marker))
+    #expect(!ProbeChecks.containsChallenge(["ABCD 2345 6780"], challenge: marker))
+    #expect(!ProbeChecks.containsChallenge([marker], challenge: String(marker.dropLast())))
 }
 
 @Test func staleAndFutureFramesCannotAuthorizeInput() {

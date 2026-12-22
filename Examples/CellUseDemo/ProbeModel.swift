@@ -1243,7 +1243,7 @@ final class ProbeModel {
     }
 
     private static func newChallenge() -> String {
-        "PROBE" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))
     }
 
     nonisolated private static func recognizeChallenge(_ frame: RemoteDisplayFrame, expected: String) async throws -> Bool {
