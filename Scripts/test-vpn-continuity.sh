@@ -30,7 +30,20 @@ enum SkyPhoneAnalytics { static func tapCheck(_ outcome: String) {} }
         guard await confirmSwitch() else { throw CancellationError() }
         if startsProfile { manualStartGeneration += 1 }
     }
-    func runSelfTap(target: Int) {}
+    var challenge = "01234567"
+    var checks = 0, submitted = 0, misses = 0
+    var replaceChallenge = false
+    func runSelfTap(target: Int) {
+        checks += 1
+        if checks <= misses {
+            lastSelfTapBlocker = "markerNotFound"
+            if replaceChallenge { challenge = "76543210" }
+            return
+        }
+        submitted += 1
+        if misses > 0 { selfTapPassed = true }
+        lastSelfTapBlocker = selfTapPassed ? nil : "unverified"
+    }
     func cancelSelfTap() {}
     func stop() async { stopped = true }
     func clearVPNWarning() {}
@@ -47,6 +60,23 @@ enum SkyPhoneAnalytics { static func tapCheck(_ outcome: String) {} }
                 precondition(f.disconnected == (fresh && !success))
             }
         }
+        for missing in 1...3 {
+            let f = Fixture()
+            f.misses = missing
+            await f.check()
+            precondition(f.checks == min(3,missing+1))
+            precondition(f.passed == (missing < 3))
+            precondition(f.submitted == (missing < 3 ? 1 : 0))
+            if missing == 3 { precondition(f.status.contains("No tap was sent")) }
+        }
+        let changed = Fixture()
+        changed.misses = 1
+        changed.replaceChallenge = true
+        await changed.check()
+        precondition(changed.checks == 1 && changed.submitted == 0 && !changed.passed)
+        let noAck = Fixture()
+        await noAck.check()
+        precondition(noAck.checks == 1 && noAck.submitted == 1 && !noAck.passed)
         let cancel = Fixture()
         cancel.cancelled = true
         await cancel.check()

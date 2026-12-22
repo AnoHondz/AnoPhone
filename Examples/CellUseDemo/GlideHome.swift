@@ -1242,6 +1242,7 @@ private struct PhoneTapCheck: View {
     }
 
     private func check() async {
+        enum TapCheckError: Error { case noFrame }
         defer { running = false }
         guard !model.testing, !model.pairing, !model.closing, model.agentRun?.active != true else {
             status = "Finish the current session before testing."
@@ -1254,29 +1255,46 @@ private struct PhoneTapCheck: View {
         do {
             try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
             try Task.checkCancellation()
-            // The first frame can predate the new connection’s marker.
-            let start = Date()
-            for _ in 0..<40 {
-                if interrupted || (model.latestFrame?.metadata.receivedAt ?? .distantPast) > start { break }
-                try await Task.sleep(for: .milliseconds(50))
+            // Only retry a missing marker, which fails before input submission.
+            // A newly delivered frame can still contain the previous sheet.
+            let challenge = model.challenge
+            let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+            for attempt in 0..<3 {
+                let start = Date()
+                for _ in 0..<40 {
+                    if interrupted || ContinuousClock.now >= deadline ||
+                        (model.latestFrame?.metadata.receivedAt ?? .distantPast) > start { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard !interrupted, phase == .active, !Task.isCancelled,
+                      model.challenge == challenge else { throw CancellationError() }
+                guard ContinuousClock.now < deadline,
+                      let received = model.latestFrame?.metadata.receivedAt, received > start else {
+                    throw TapCheckError.noFrame
+                }
+                status = "Checking screen and touch…"
+                model.runSelfTap(target: target)
+                while model.testing && !interrupted && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard !interrupted, !Task.isCancelled else { throw CancellationError() }
+                guard !model.testing, !model.selfTapPassed, attempt < 2,
+                      model.lastSelfTapBlocker == "markerNotFound" else { break }
             }
-            guard !interrupted, phase == .active, !Task.isCancelled else { throw CancellationError() }
-            status = "Checking screen and touch…"
-            model.runSelfTap(target: target)
-            for _ in 0..<120 where model.testing && !interrupted {
-                try await Task.sleep(for: .milliseconds(50))
-            }
-            if interrupted { throw CancellationError() }
             if model.testing {
                 status = "The check timed out. No tap was verified."
             } else if model.selfTapPassed {
                 passed = true
                 status = "Screen and touch verified inside SkyPhone. Other apps haven’t been tested."
+            } else if model.lastSelfTapBlocker == "markerNotFound" {
+                status = "Couldn’t read the test code. No tap was sent. Try again."
             } else {
                 status = model.lastSelfTapBlocker == nil ? "Couldn’t verify a tap. Try again." : model.message
             }
         } catch is CancellationError {
             status = "Check interrupted. Keep SkyPhone open and try again."
+        } catch TapCheckError.noFrame {
+            status = "No new screen image arrived. Keep SkyPhone open and try again."
         } catch {
             status = "Couldn’t connect. Check Phone control and try again."
         }
