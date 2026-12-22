@@ -52,6 +52,26 @@ final class SessionConnection {
                 "session_403_auth":refreshed ? "refreshed" : "original"]
     }
 
+    // A session POST may have succeeded even if its response timed out.
+    // Allow a slow answer without replaying the offer or starting a second session.
+    static let answerTimeout: TimeInterval = 40
+    private(set) var requestSeconds: TimeInterval?
+    private(set) var requestCount = 0
+
+    func requestAnswer(_ request: URLRequest, via http: URLSession) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        stage = .realtimeRequest
+        httpStatus = nil
+        requestCount += 1
+        let start = ProcessInfo.processInfo.systemUptime
+        defer { requestSeconds = ProcessInfo.processInfo.systemUptime - start }
+        return try await http.data(for:request)
+    }
+
+    var answerTimedOut: Bool {
+        stage == .realtimeRequest && networkCode == URLError.timedOut.rawValue
+    }
+
     var networkCode: Int?
     var audioCode: Int?
 

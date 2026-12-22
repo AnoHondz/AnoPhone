@@ -592,7 +592,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             } catch {
                 guard generation == id else { return }
                 trace.record(error)
-                if ChatGPTReachability.isNetworkFailure(error) {
+                if trace.answerTimedOut {
+                    stop("ChatGPT took too long to respond. Your pairing is saved. Tap Start session to try again.", failure)
+                } else if ChatGPTReachability.isNetworkFailure(error) {
                     stop("Couldn’t reach ChatGPT. Check your connection. SkyPhone’s local VPN may replace another VPN. Try a network where ChatGPT works without one.", failure)
                 } else { stop(error.localizedDescription, failure) }
             }
@@ -666,7 +668,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         model.clearVPNWarning()
         diagnostics.connected()
         connected = true
-        SkyPhoneAnalytics.trackSessionMilestone(.sessionConnected,elapsed:ProcessInfo.processInfo.systemUptime-origin)
+        SkyPhoneAnalytics.trackSessionMilestone(.sessionConnected,elapsed:ProcessInfo.processInfo.systemUptime-origin,trace:trace)
         resume(model)
         try Task.checkCancellation()
         var renderer = SkydiveRenderer(width:cursor.width,height:cursor.height)

@@ -27,7 +27,11 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         }
         if request.url?.path == "/realtime/sd" {
             let key = request.value(forHTTPHeaderField:"ChatGPT-Account-Id")!
+            precondition(request.timeoutInterval == 40)
             switch key {
+            case "slowAnswer":
+                client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
+                return
             case "yes", "writeFailure": respond(403,#"{"error":{"message":"private"}} "#)
             case "detail": respond(403,#"{"detail":"private"}"#)
             case "other": respond(403,#"{"message":"private"}"#)
@@ -163,7 +167,7 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             ("writeFailure","jsonErrorObject","failed"), ("other","otherJSON","notAttempted"),
             ("html","html","notAttempted"), ("retry","html","notAttempted"),
             ("expired","html","notAttempted"), ("plain","unknown","notAttempted"),
-            ("success","",""), ("limited","","")
+            ("success","",""), ("limited","",""), ("slowAnswer","","")
         ] {
             let vault = FixtureVault()
             let credentials = GlideSession(access:"fixture",refresh:"fixture",accountID:key,
@@ -179,8 +183,13 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                 let result = try await account.answer("offer",width:1,height:1,pairedLaunchAvailable:false,trace:attempt)
                 precondition(key == "success" && result == "answer")
             } catch {
+                attempt.record(error)
                 precondition(key != "success" && (error is SkydiveAccessDenied) == locks)
             }
+            if key == "slowAnswer" {
+                precondition(attempt.answerTimedOut && attempt.requestCount == 1 && attempt.requestSeconds != nil)
+            }
+            if key == "retry" { precondition(attempt.requestCount == 2) }
             precondition(account.skydiveAccessDenied == locks)
             let recheck = !shape.isEmpty && !locks
             precondition(account.requiresAccessRecheck == recheck)

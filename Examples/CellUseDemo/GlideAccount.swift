@@ -312,7 +312,7 @@ struct SessionVault: SessionStorage {
             trace.refreshed = true
         }
         guard let current = session else { throw GlideError("Sign in first.") }
-        var request = URLRequest(url:URL(string:"https://chatgpt.com/realtime/sd")!, timeoutInterval:24)
+        var request = URLRequest(url:URL(string:"https://chatgpt.com/realtime/sd")!, timeoutInterval:SessionConnection.answerTimeout)
         request.httpMethod = "POST"
         request.setValue("Bearer " + current.access, forHTTPHeaderField:"Authorization")
         request.setValue(current.accountID, forHTTPHeaderField:"ChatGPT-Account-Id")
@@ -389,10 +389,8 @@ struct SessionVault: SessionStorage {
         """]
         let body: [String:Any] = ["session":sessionPayload,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
-        trace.stage = .realtimeRequest
-        trace.httpStatus = nil
         trace.availabilityAtRequest = availability
-        var (data,response) = try await http.data(for:request)
+        var (data,response) = try await trace.requestAnswer(request,via:http)
         try Task.checkCancellation()
         var requestSession = current
         if (response as? HTTPURLResponse)?.statusCode == 401 {
@@ -401,9 +399,7 @@ struct SessionVault: SessionStorage {
             guard let renewed = self.session else { throw GlideError("Sign in again.") }
             requestSession = renewed
             request.setValue("Bearer " + renewed.access,forHTTPHeaderField:"Authorization")
-            trace.stage = .realtimeRequest
-            trace.httpStatus = nil
-            (data,response) = try await http.data(for:request)
+            (data,response) = try await trace.requestAnswer(request,via:http)
             try Task.checkCancellation()
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

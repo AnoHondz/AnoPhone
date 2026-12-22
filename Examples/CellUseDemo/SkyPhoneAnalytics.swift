@@ -143,8 +143,16 @@ enum SkyPhoneAnalytics {
         send(event, properties:properties, flush:attempt.failure != nil)
     }
 
-    static func trackSessionMilestone(_ event: Event, elapsed: TimeInterval) {
-        send(event, properties: ["elapsed_seconds": elapsed])
+    private static func addRequestTiming(_ trace: SessionConnection?, to properties: inout Properties) {
+        guard let trace, let seconds = trace.requestSeconds else { return }
+        properties["realtime_request_ms"] = Int((seconds * 1000).rounded())
+        properties["realtime_request_count"] = trace.requestCount
+    }
+
+    static func trackSessionMilestone(_ event: Event, elapsed: TimeInterval, trace: SessionConnection? = nil) {
+        var properties: Properties = ["elapsed_seconds": elapsed]
+        addRequestTiming(trace, to:&properties)
+        send(event, properties: properties)
         if event == .firstPhoneAction && isConfigured {
             UserDefaults.standard.set(false, forKey:pendingKey)
         }
@@ -159,6 +167,7 @@ enum SkyPhoneAnalytics {
             "duration_seconds": Int(duration.rounded())
         ]
         if let trace {
+            addRequestTiming(trace, to:&properties)
             properties["failure_stage"] = trace.stage.rawValue
             properties["possible_vpn_conflict"] = possibleVPNConflict
             if let value = trace.httpStatus { properties["http_status"] = value }
