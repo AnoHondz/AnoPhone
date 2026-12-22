@@ -1159,29 +1159,64 @@ private struct PhoneTapCheck: View {
     @State private var status = ""
     @State private var interrupted = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
-                    Text("Keep your iPhone upright. SkyPhone will check the code below on your screen and tap the target once. Keep your hands off the target.")
-                    Text(model.challenge)
-                        .font(.system(size: 30, weight: .bold, design: .monospaced))
-                        .lineLimit(1).minimumScaleFactor(0.5)
-                    ProbeTargetButton(control: target, activated: passed) {
+                    ProbeTargetButton(control: target, activated: passed, usesBloom: true) {
                         if running { model.testTargetActivated() }
-                    }.frame(height: 54)
-                    Button("Test one tap") {
+                    }
+                    .frame(width: 148, height: 148)
+                    .overlay(alignment: .bottomTrailing) {
+                        if passed {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 42))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .green)
+                                .transition(.scale.combined(with: .opacity))
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.3), value: passed)
+                    VStack(spacing: 8) {
+                        Text(passed ? "It works!" : "Watch SkyPhone tap")
+                            .font(.title.bold())
+                        if !passed {
+                            Text("Keep your iPhone upright. SkyPhone will read the code and tap the logo for you.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    // Keep the challenge legible for screen verification.
+                    if !passed {
+                        Text(model.challenge)
+                            .font(.system(size: 30, weight: .bold, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                            .padding(.vertical, 12).padding(.horizontal, 14)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    if !status.isEmpty {
+                        Text(status).accessibilityIdentifier("settings.tapResult")
+                    }
+                    Button {
                         passed = false
                         interrupted = false
                         running = true
+                    } label: {
+                        Text(running ? "Testing…" : (passed ? "Run again" : "Run test"))
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .disabled(running || phase != .active)
-                    Text(status).accessibilityIdentifier("settings.tapResult")
-                    Text("Screen capture stays on this iPhone. This check uses the local VPN and doesn’t start a ChatGPT session.")
+                    Text("Screen capture stays on this iPhone. This test uses the local VPN without starting ChatGPT.")
                         .foregroundStyle(.secondary).font(.footnote)
                 }.padding(24).multilineTextAlignment(.center)
             }
+            .background(LinearGradient(colors: [.cyan.opacity(0.12), .blue.opacity(0.06), .clear],
+                                        startPoint: .top, endPoint: .bottom).ignoresSafeArea())
             .navigationTitle("Test phone control")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.disabled(running) }
