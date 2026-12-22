@@ -33,6 +33,7 @@ struct GlideHome: View {
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
+    @State private var showSignInDetails = false
     @State private var showNotifications = false
     @State private var returnedFromSession = false
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
@@ -134,7 +135,7 @@ struct GlideHome: View {
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
         }
         if !account.signedIn {
-            return canStart ? "Choose the account you want to use with SkyPhone." : "Sign in to check your Skydive access before setting up phone control."
+            return canStart ? "Choose the account you want to use with SkyPhone." : "Sign in to check your Skydive access."
         }
         if connectedBeforeSetup { return "Set up phone control to start using voice commands." }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
@@ -334,6 +335,11 @@ struct GlideHome: View {
                             Button { inbox.open() } label: {
                                 Image(systemName:"bubble.left.and.text.bubble.right").font(.title3).padding(12)
                             }.accessibilityLabel("Replies").padding(.top,14).disabled(reconnect != nil)
+                        } else if choosingLogin {
+                            Button { showSignInDetails = true } label: {
+                                Image(systemName:"info.circle").font(.title3)
+                                    .frame(width:44,height:44).contentShape(Rectangle())
+                            }.accessibilityLabel("About sign-in").padding(.top,14)
                         }
                     }
                     .overlay(alignment:.topTrailing) {
@@ -462,11 +468,7 @@ struct GlideHome: View {
                     }
                 }
                 Spacer(minLength:compact ? 16 : 40)
-                if choosingLogin {
-                    Text("SkyPhone is unofficial. OpenAI may ask for Codex access. SkyPhone saves your sign-in in Keychain until you sign out and checks for Skydive access. Your screen and microphone stay off.")
-                        .font(.footnote).foregroundStyle(ink.opacity(0.75)).lineSpacing(2)
-                        .fixedSize(horizontal:false,vertical:true).frame(maxWidth:340).padding(.bottom,20)
-                } else if connectedBeforeSetup {
+                if connectedBeforeSetup {
                     Label("Your screen and microphone are off.",systemImage:"lock.fill")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.bottom,20)
                 }
@@ -598,6 +600,19 @@ struct GlideHome: View {
             }
         }
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
+        .sheet(isPresented:$showSignInDetails) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:18) {
+                        Text("SkyPhone is an unofficial app. OpenAI may ask you to approve Codex access.")
+                        Text("SkyPhone checks your Skydive access and saves your sign-in in Keychain until you sign out.")
+                        Text("Signing in doesn’t share your screen or turn on your microphone.")
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(24)
+                }
+                .navigationTitle("About sign-in").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { showSignInDetails = false } }
+            }.presentationDetents([.medium,.large])
+        }
         .sheet(item:$expandedReply) { reply in
             NavigationStack {
                 ScrollView {
