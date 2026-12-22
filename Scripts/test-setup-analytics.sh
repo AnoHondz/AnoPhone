@@ -124,6 +124,16 @@ for outcome in [SetupJourney.Execution.granted, .fallback, .expired] {
     precondition(events.last == "Pairing Background Work" && reasons.last == outcome.rawValue)
     precondition(steps.last == "Pairing Approval Requested" && attempts.last == 2)
 }
+let support = makeJourney()
+support.start(returning:true)
+let prior = events.count
+support.record(.blocked(.vpnFailed))
+precondition(support.supportID == "VPN-01")
+support.record(.step(.vpn))
+precondition(support.supportID == nil)
+support.record(.blocked(.localNetworkDenied))
+precondition(support.supportID == "NET-02" && events.count == prior)
+precondition(SetupJourney.reference(.pairingTimeout) != SetupJourney.reference(.secureConnectionFailed))
 print("Setup analytics checks passed")
 SWIFT
 swiftc -swift-version 6 Examples/CellUseDemo/SetupJourney.swift "$tmp/main.swift" -o "$tmp/test"

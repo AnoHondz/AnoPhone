@@ -36,6 +36,8 @@ struct GlideHome: View {
     @State private var returnedFromSession = false
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
     @State private var setup = false
+    @State private var localTest = false
+    private var setupFirst: Bool { !account.signedIn && !canStart }
     @State private var finishingSetup = false
     @State private var authorize = false
     @State private var confirmAccountSwitch = false
@@ -109,7 +111,7 @@ struct GlideHome: View {
         }
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
-        if !account.signedIn { return "Talk to your iPhone" }
+        if !account.signedIn { return setupFirst ? "Set up phone control" : "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
         if account.skydiveAccessDenied { return "Session declined" }
         if account.availability == .unavailable { return "Skydive unavailable" }
@@ -125,7 +127,9 @@ struct GlideHome: View {
             if account.code.isEmpty { return "Finish signing in with OpenAI." }
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
         }
-        if !account.signedIn { return "Use your voice to navigate apps." }
+        if !account.signedIn {
+            return setupFirst ? "Pair this iPhone first. You’ll need a ChatGPT account with Skydive access to start a session." : "Phone control is set up. Sign in to start a voice session."
+        }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
         if account.skydiveAccessDenied {
             switch account.denialCheck {
@@ -157,7 +161,7 @@ struct GlideHome: View {
     private var actionTitle: String {
         if reconnect != nil { return "Cancel" }
         if account.busy { return "Cancel sign-in" }
-        if !account.signedIn { return "Connect ChatGPT" }
+        if !account.signedIn { return setupFirst ? "Set up phone control" : "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking access…" }
         if account.skydiveAccessDenied { return "Check access again" }
         if account.availability == .unavailable { return "Switch ChatGPT account" }
@@ -167,7 +171,7 @@ struct GlideHome: View {
 
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
-        guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
+        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest, !authorize,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
@@ -180,7 +184,8 @@ struct GlideHome: View {
     }
 
     private func beginSharing(fromShortcut: Bool) {
-        if !account.signedIn { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = false; authorize = true }
+        if setupFirst { setup = true }
+        else if !account.signedIn { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = false; authorize = true }
         else if account.checkingAccess || needsInitialCheck { return }
         else if account.skydiveAccessDenied {
             guard !fromShortcut else { return }
@@ -486,8 +491,24 @@ struct GlideHome: View {
                     }
                 }
                 if !live.active && !account.busy && !account.signedIn {
-                    Button("Sign in with a code instead") { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = true; authorize = true }
-                        .font(.subheadline).padding(.top,16)
+                    if setupFirst {
+                        Menu("Sign in first") {
+                            Button("Connect ChatGPT") {
+                                SkyPhoneAnalytics.gate(.signInPrompt)
+                                usingCode = false
+                                authorize = true
+                            }
+                            Button("Sign in with a code instead") {
+                                SkyPhoneAnalytics.gate(.signInPrompt)
+                                usingCode = true
+                                authorize = true
+                            }
+                        }.frame(minHeight:44)
+                    } else {
+                        Button("Test phone control") { localTest = true }.frame(minHeight:44)
+                        Button("Sign in with a code instead") { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = true; authorize = true }
+                            .font(.subheadline).padding(.top,8)
+                    }
                 }
                 if live.streaming {
                     Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
@@ -570,12 +591,13 @@ struct GlideHome: View {
             SkydiveSettings(model:model,account:account,live:live)
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
+        .sheet(isPresented:$localTest) { PhoneTapCheck(model:model) }
         .sheet(isPresented:$setup,onDismiss:{ finishingSetup = false }) {
             NavigationStack {
                 if finishingSetup {
                     NotificationSetup { setup = false }
                 } else {
-                    PhoneSetup(model:model,continueToNotifications:{ finishingSetup = true })
+                    PhoneSetup(model:model,continueToNotifications:account.signedIn ? { finishingSetup = true } : nil)
                 }
             }
         }
@@ -1136,6 +1158,8 @@ private struct PhoneTapCheck: View {
             status = "Finish the current session before testing."
             return
         }
+        SkyPhoneAnalytics.tapCheck("started")
+        defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed")) }
         let keepVPN = model.localConnection.status == .connected
         status = "Connecting to this iPhone…"
         do {

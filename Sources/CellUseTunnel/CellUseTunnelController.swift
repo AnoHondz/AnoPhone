@@ -15,7 +15,12 @@ public final class CellUseTunnelController {
         self.providerBundleIdentifier = providerBundleIdentifier
     }
 
-    public var status: NEVPNStatus { manager?.connection.status ?? .invalid }
+    private var sharedIndex: UInt32?
+    public var usingExistingRoute: Bool { sharedIndex != nil }
+    public var status: NEVPNStatus {
+        if let sharedIndex { return ExistingLocalRoute.interfaceIndex() == sharedIndex ? .connected : .disconnected }
+        return manager?.connection.status ?? .invalid
+    }
 
     /// Saves the profile (iOS can ask for consent), starts it, and waits for connected.
     /// The timeout covers tunnel startup, not time spent in the system consent dialog.
@@ -27,6 +32,7 @@ public final class CellUseTunnelController {
         cancelled = false
         defer { busy = false }
 
+        sharedIndex = nil
         let saved = try await NETunnelProviderManager.loadAllFromPreferences()
         try checkCancellation()
         let matches = saved.filter {
@@ -56,6 +62,14 @@ public final class CellUseTunnelController {
         }
         guard state != .disconnecting else { throw TunnelError.operationInProgress }
 
+        if configuration == .standard {
+            let shared = await ExistingLocalRoute.verify()
+            try checkCancellation()
+            if let shared {
+                sharedIndex = shared
+                return
+            }
+        }
         let tunnel = NETunnelProviderProtocol()
         tunnel.providerBundleIdentifier = providerBundleIdentifier
         tunnel.serverAddress = configuration.deviceAddress
@@ -83,7 +97,7 @@ public final class CellUseTunnelController {
     /// enable, or rewrite a profile, or reverse an explicit disconnect.
     public func recoverInterruptedStart() async throws -> Bool {
         try checkCancellation()
-        guard !busy, let manager else { return false }
+        guard sharedIndex == nil, !busy, let manager else { return false }
         busy = true
         defer { busy = false }
         try await manager.loadFromPreferences()
@@ -106,6 +120,7 @@ public final class CellUseTunnelController {
     /// Stops only the profile selected by this controller, including pending startup.
     public func disconnect() {
         cancelled = true
+        if sharedIndex != nil { sharedIndex = nil; return }
         manager?.connection.stopVPNTunnel()
     }
 

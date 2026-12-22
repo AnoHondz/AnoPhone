@@ -63,6 +63,24 @@ final class SetupJourney {
         case deviceCheckFailed, controlsFailed, imageCheckFailed
     }
 
+    // Stable support references. Never derive a reference from a device or account.
+    private(set) var supportID: String?
+    static func reference(_ reason: Reason) -> String {
+        switch reason {
+        case .vpnFailed: "VPN-01"
+        case .networkUnavailable: "NET-01"
+        case .localNetworkDenied: "NET-02"
+        case .developerModeDisabled, .discoveryUnavailable, .discoveryNotVisible: "DEV-01"
+        case .backgroundDenied, .backgroundExpired, .advertisingTimeout, .pairingTimeout: "PAIR-01"
+        case .pairingFailed, .pairingRejected, .incorrectCode, .needsPairing, .corruptRecord, .authenticationFailed: "PAIR-02"
+        case .savedPairingNotFound, .newPairingNotFound, .discoveryStalled, .phoneUnreachable, .deviceOffline: "FIND-01"
+        case .connectionStalled, .connectionLost, .secureConnectionFailed: "LINK-01"
+        case .deviceLocked, .busy: "PHONE-01"
+        case .downloadFailed, .verificationFailed, .signingFailed, .transferFailed, .confirmationFailed, .imageRequired, .imageIncompatible, .imageCheckFailed, .deviceCheckFailed, .preparationFailed: "PREP-01"
+        case .mediaFailed, .firstFrameStalled, .staleFrame, .touchStalled, .controlsStalled, .controlsFailed: "CTRL-01"
+        }
+    }
+
     enum Recovery: String {
         case discoveryHelpExpanded, pairingModeMissing
         case pairingRetryRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
@@ -140,6 +158,8 @@ final class SetupJourney {
     }
 
     func record(_ signal: Signal) {
+        if case .blocked(let reason) = signal { supportID = Self.reference(reason) }
+        if case .step = signal { supportID = nil }
         guard let started, !ended else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - started

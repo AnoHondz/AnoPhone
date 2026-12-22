@@ -86,3 +86,19 @@ A restart can lead to a later save on the same installation.
 The continued pairing task reports waiting time as progress. In 106 and 108 it stayed at one step while the user typed the code, and 58% of expired grants ended 30 to 40 seconds after the grant. Moving the request in 107 did not change the share of grants that expired (112 of 333 on 106, 107 of 303 on 108). Compare `granted` to `expired` time. Device checks must stay in Settings for at least 60 seconds after the grant, since a 25-second check ends before the stall.
 
 A wrong six-digit code reports `incorrectCode`. Earlier builds counted it as `pairingRejected` with `pair_setup_stage=pair_setup_received` and `pair_setup_reason=auth`. Add the two when comparing builds.
+
+## 110 setup-first measurement
+
+Compare same-build distinct installations starting at Phone Setup Started, then Ready and First Phone Action Accepted within 10 minutes and 60 minutes. Allow sign-in on either side of Ready. Keep App Opened as a second denominator so users who leave before setup are counted. Compare first-time installs separately from upgrades and retries. Do not require a pairing code (109) or an approval request (110) in the common funnel.
+
+For pairing specifically use Pairing Started → Pairing Peer Connected → Pairing Saved → Phone Setup Completed. Split pre-peer expiry from post-save verification failures. Phone VPN Route reports only existing_route (true means the local round-trip check succeeded). Local Tap Check records started, verified, interrupted or failed. A verified in-app tap is not a live phone action.
+
+Support references on Setup Blocked and the feedback screen
+- VPN-01 covers VPN startup. Check consent and whether another VPN is required.
+- NET-01 and NET-02 cover network availability and Local Network permission respectively.
+- DEV-01 covers Developer Mode discovery.
+- PAIR-01 covers timing or background availability. PAIR-02 covers rejected or invalid pairing.
+- FIND-01 covers discovery after pairing. LINK-01 covers secure connection or transport.
+- PHONE-01 covers a locked or busy phone. PREP-01 covers developer image preparation. CTRL-01 covers frames or controls.
+
+Use setup_reason and setup_step for detail. Do not request private credentials, codes or device addresses.

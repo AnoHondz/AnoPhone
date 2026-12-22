@@ -162,6 +162,7 @@ struct PhoneSetup: View {
         return [
             "SkyPhone \(build), \(device.model), \(device.systemName) \(device.systemVersion)",
             "VPN now: \(vpn), local network permission: \(network)",
+            journey.supportID.map { "Support reference: " + $0 },
             connectionSource.map { "Connection source: " + $0.rawValue },
             phoneCheck.map { "Last check: " + $0.rawValue }, model.pairingSummary, journey.summary
         ].compactMap { $0 }.joined(separator:"\n")
@@ -196,6 +197,9 @@ struct PhoneSetup: View {
                     }
                 }.multilineTextAlignment(.center)
                 if busy && stage != .reveal && !(stage == .pairing && model.advertising) { ProgressView().accessibilityLabel(title) }
+                if stage == .failed, let reference = journey.supportID {
+                    Text("Support reference " + reference).font(.footnote).foregroundStyle(.secondary)
+                }
                 instructions
                 if showingMode { buttons }
             }.padding(.horizontal,24).padding(.vertical,20).frame(maxWidth:.infinity)
@@ -343,7 +347,7 @@ struct PhoneSetup: View {
             developerModeInstructions
         case .welcome, .starting:
             VStack(spacing:18) {
-                item("shield","VPN configuration","Tap Allow for local phone control. SkyPhone can replace your current VPN. If you need it for ChatGPT, live sessions may fail. Use a network where ChatGPT works without another VPN. Other internet traffic stays outside SkyPhone.")
+                item("shield","VPN configuration","Tap Allow if asked. SkyPhone may replace your current VPN, which can interrupt ChatGPT.")
                 item("network","Local network","Tap Allow so SkyPhone can find this iPhone.")
             }.card()
         case .reveal where discoveryStatus == .denied:
@@ -717,6 +721,25 @@ struct PhoneSetup: View {
         return false
     }
 
+    // Ask about Wi-Fi directly. A VPN may mask it on the default path.
+    private static func wifiAvailable() async -> Bool {
+        let monitor = NWPathMonitor(requiredInterfaceType:.wifi)
+        let (stream, sink) = AsyncStream<Bool>.makeStream()
+        monitor.pathUpdateHandler = { path in
+            sink.yield(path.status != .unsatisfied)
+        }
+        monitor.start(queue:DispatchQueue(label:"skyphone.setup.wifi"))
+        defer { monitor.cancel(); sink.finish() }
+        // An inconclusive path should not block setup.
+        let timeout = Task {
+            try await Task.sleep(for:.milliseconds(750))
+            sink.yield(true)
+        }
+        defer { timeout.cancel() }
+        for await available in stream { return available }
+        return true
+    }
+
     private func begin(forcePair:Bool = false, refreshed:Bool = false) {
         phoneCheck = nil
         connectionSource = nil
@@ -733,6 +756,15 @@ struct PhoneSetup: View {
             guard !Task.isCancelled else { return }
             if model.hasSession || model.agentRun != nil || model.initialized { await model.stop() }
             guard !Task.isCancelled else { return }
+            if !simulatedVPN && !returning && model.localConnection.status != .connected {
+                let wifi = await Self.wifiAvailable()
+                guard !Task.isCancelled else { return }
+                if !wifi {
+                    journey.record(.blocked(.networkUnavailable))
+                    fail("Join a Wi-Fi network in Settings, then return to SkyPhone and tap Try again.")
+                    return
+                }
+            }
             journey.record(.step(.vpn))
             do {
                 if !simulatedVPN { try await model.connectLocalVPN() }
@@ -742,6 +774,7 @@ struct PhoneSetup: View {
                 return
             }
             guard !Task.isCancelled else { return }
+            if !simulatedVPN { SkyPhoneAnalytics.vpnRoute(shared:model.localConnection.usingExistingRoute) }
             journey.record(.step(.connected))
             await model.prepare()
             guard !Task.isCancelled else { return }

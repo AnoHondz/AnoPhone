@@ -96,6 +96,7 @@ enum SkyPhoneAnalytics {
         var properties: Properties = [
             "setup_step": step.rawValue, "pairing_attempt": attempt, "elapsed_seconds": elapsed
         ]
+        if case .blocked(let reason) = signal { properties["support_id"] = SetupJourney.reference(reason) }
         if let reason = signal.reason { properties["setup_reason"] = reason }
         let flush: Bool = switch signal {
         case .step(.entered), .step(.approval), .step(.saved), .step(.ready), .blocked, .exited, .background: true
@@ -113,6 +114,14 @@ enum SkyPhoneAnalytics {
         var properties: Properties = ["outcome": outcome.rawValue, "last_stage": String(describing: timing.stage)]
         for (key, value) in timing.milliseconds(at: end) { properties[key] = value }
         send(name:"Phone Check Result", properties:properties, flush:true)
+    }
+
+    static func tapCheck(_ outcome: String) {
+        send(name:"Local Tap Check", properties:["outcome":outcome], flush:true)
+    }
+
+    static func vpnRoute(shared: Bool) {
+        send(name:"Phone VPN Route", properties:["existing_route":shared], flush:true)
     }
 
     static func discovery(_ outcome: String, restarted: Bool) {
