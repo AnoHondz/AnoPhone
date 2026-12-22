@@ -50,6 +50,12 @@ Phone Discovery Result includes routeRenewed when SkyPhone has restarted its own
 
 Phone Discovery Result records restart, rediscovered (connection requested after restart), or a terminal diagnosis in outcome. It includes a restarted flag and no device identity. Count Phone Setup Completed and First Phone Action Accepted separately. A discovery timeout alone does not establish that a saved pairing was removed.
 
+## Pairing handoff in build 112
+
+On the PIN-free flow, compare Pairing Started → Pairing Approval Requested → Pairing Peer Connected per setup attempt. Pairing Handoff records `leftBeforeAdvertising` if the scene backgrounds during startup and `leftForApproval` while awaiting approval. Neither proves the destination was Settings. A `returnedBeforePeer` keeps the listener active and exposes Restart pairing. Only an explicit restart records Setup Recovery `restartPairing` and replaces the listener. Check whether a peer arrived later on the original attempt before counting a failure.
+
+A device lock that interrupts the wait before contact records Pairing Failed and Setup Blocked with `deviceLocked`. The explicit Retry pairing action records `pairingRetryRequested`. This replaces a generic cancellation in that case. Compare saves and Ready after retry separately.
+
 ## Pairing handoff in build 105
 
 For first-run setup, filter **Pairing Handoff** by `setup_reason`. Each background trip that begins with a visible unexpired code before contact emits `leftWithCode`. The first active callback for that trip records one observed outcome.

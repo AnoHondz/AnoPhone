@@ -1142,6 +1142,11 @@ final class ProbeModel {
         }
     }
 
+    func interruptWaitingForUnlock() {
+        guard pairingAttempt?.phase == .awaitingApproval else { return }
+        interruptPairing(.deviceLocked)
+    }
+
     private func interruptPairing(_ reason: PairingAttempt.Failure) {
         guard pairing, !pairedNow, pairingAttempt?.failure == nil else { return }
         // A commit may have reached the vault before its acknowledgement.

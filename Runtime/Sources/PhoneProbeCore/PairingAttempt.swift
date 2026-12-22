@@ -9,7 +9,7 @@ public struct PairingAttempt: Sendable {
     }
     public private(set) var cancellationSource: CancellationSource?
     public enum Failure: String, Sendable {
-        case timedOut, backgroundDenied, backgroundExpired, incorrectCode, rejected, authentication
+        case timedOut, deviceLocked, backgroundDenied, backgroundExpired, incorrectCode, rejected, authentication
         case connectionLost, secureConnectionFailed, corruptRecord
         case localNetworkDenied, transport, cancelled, developerModeRetry, connectionFailed, developerImage
     }

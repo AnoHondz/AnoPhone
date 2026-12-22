@@ -90,14 +90,14 @@ final class SetupJourney {
     // One foreground round trip for the challenge that was visible on departure.
     // Backgrounding is observable. Which app opened is not.
     struct Handoff {
-        enum Event: String { case leftForApproval, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
+        enum Event: String { case leftBeforeAdvertising, leftForApproval, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
         private var away = false
         private(set) var offerHelp = false
 
-        mutating func leave(waitingForPeer: Bool) -> Event? {
-            guard waitingForPeer, !away else { return nil }
+        mutating func leave(waitingForPeer: Bool, starting: Bool = false) -> Event? {
+            guard (waitingForPeer || starting), !away else { return nil }
             away = true
-            return .leftForApproval
+            return waitingForPeer ? .leftForApproval : .leftBeforeAdvertising
         }
 
         mutating func resume(waitingForPeer: Bool, reachedPeer: Bool, expired: Bool) -> Event? {
