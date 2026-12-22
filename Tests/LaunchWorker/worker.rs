@@ -126,7 +126,23 @@ async fn connection_reuse_and_timeout() {
     }
     assert_eq!(REQUESTS.load(SeqCst), 7);
     assert_eq!(CONNECTIONS.load(SeqCst), 2);
+    // The capture loop drops the launch worker on suspension. A pending
+    // request must neither survive that drop nor wake up in its replacement.
+    let queued = skydive_launch_begin(1);
+    assert_ne!(queued, 0);
     worker.abort();
     let _ = worker.await;
     assert!(!skydive_launch_available());
+    assert_eq!(skydive_launch_poll(queued, false), -1);
+    assert_eq!(skydive_launch_begin(1), 0);
+    let replacement = tokio::spawn(serve(tcp::handle::AdapterHandle, RsdHandshake));
+    tokio::task::yield_now().await;
+    assert_eq!(REQUESTS.load(SeqCst), 7);
+    let fresh = skydive_launch_begin(2);
+    assert_ne!(fresh, 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(fresh, true), 1);
+    assert_eq!(REQUESTS.load(SeqCst), 8);
+    replacement.abort();
+    let _ = replacement.await;
 }
