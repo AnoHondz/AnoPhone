@@ -611,7 +611,8 @@ struct GlideHome: View {
                 }
                 .navigationTitle("About sign-in").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { showSignInDetails = false } }
-            }.presentationDetents([.medium,.large])
+            }.presentationBackground(Color(uiColor:.systemBackground))
+            .presentationDetents([.medium,.large])
         }
         .sheet(item:$expandedReply) { reply in
             NavigationStack {
