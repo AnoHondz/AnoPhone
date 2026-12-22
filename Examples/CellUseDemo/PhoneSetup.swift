@@ -807,7 +807,7 @@ struct PhoneSetup: View {
                     fail("The connection closed before pairing finished. Keep Wi-Fi on and select \(model.pairingHostName) again with a new code.",pair:true)
                 case .incorrectCode:
                     journey.record(.blocked(.incorrectCode))
-                    fail("That code didn’t match. Select SkyPhone again and enter the new six-digit code.",pair:true)
+                    fail("That code didn’t match. Select \(model.pairingHostName) again and enter the new six-digit code.",pair:true)
                 default:
                     explain("Pairing didn’t finish. Get a new code and select \(model.pairingHostName) again in Developer Mode.",pair:true)
                 }

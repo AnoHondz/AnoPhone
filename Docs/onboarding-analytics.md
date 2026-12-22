@@ -80,3 +80,9 @@ For build 109 onward, Pairing Failed with reason `cancelled` includes
 explicit Restart pairing action and `setupClosed` records closing active pairing.
 `cleanup` and `taskCancelled` identify code paths and do not establish user intent.
 A restart can lead to a later save on the same installation.
+
+## Pairing progress after 108
+
+The continued pairing task reports waiting time as progress. In 106 and 108 it stayed at one step while the user typed the code, and 58% of expired grants ended 30 to 40 seconds after the grant. Moving the request in 107 did not change the share of grants that expired (112 of 333 on 106, 107 of 303 on 108). Compare `granted` to `expired` time. Device checks must stay in Settings for at least 60 seconds after the grant, since a 25-second check ends before the stall.
+
+A wrong six-digit code reports `incorrectCode`. Earlier builds counted it as `pairingRejected` with `pair_setup_stage=pair_setup_received` and `pair_setup_reason=auth`. Add the two when comparing builds.

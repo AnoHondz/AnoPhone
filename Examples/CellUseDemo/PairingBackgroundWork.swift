@@ -10,7 +10,17 @@ final class PairingBackgroundWork {
     private var identifier: String?
     private var task: BGContinuedProcessingTask?
     private var phase: PairingAttempt.Phase = .starting
+    private var heartbeat: Task<Void, Never>?
+    private let heartbeatInterval: Duration
+    // iOS marks a continued task stalled, then expires it, when its progress
+    // stops moving (about 35 seconds in 106 and 108). Waiting for someone to
+    // enter the code is real, bounded work, so report time spent in the phase.
+    // PairingAttempt still owns the deadline that ends the wait.
+    static let unitsPerPhase: Int64 = 60
+    static let phases: Int64 = 5
     var running: Bool { task != nil }
+
+    init(heartbeat: Duration = .seconds(5)) { heartbeatInterval = heartbeat }
 
     func start(journey: SetupJourney?, granted: @escaping @MainActor () -> Void,
                expired: @escaping @MainActor () -> Void) {
@@ -59,8 +69,9 @@ final class PairingBackgroundWork {
                         self.finish(success: false)
                     }
                 }
-                work.progress.totalUnitCount = 5
+                work.progress.totalUnitCount = Self.phases * Self.unitsPerPhase
                 self.update(self.phase)
+                self.startHeartbeat(id)
                 granted()
                 journey?.record(.execution(.granted))
             }
@@ -92,19 +103,43 @@ final class PairingBackgroundWork {
         // for a later foreground handoff of the same live challenge.
         if next == .codeShown, UIApplication.shared.applicationState == .inactive { prepareForSettings() }
         guard let task else { return }
-        let status: (Int64, String) = switch next {
+        let status = Self.status(next)
+        task.updateTitle("Pairing with SkyPhone", subtitle: status.1)
+        // Progress never moves backwards.
+        task.progress.completedUnitCount = max(task.progress.completedUnitCount, status.0 * Self.unitsPerPhase)
+    }
+
+    private static func status(_ phase: PairingAttempt.Phase) -> (Int64, String) {
+        switch phase {
         case .starting: (1, "Starting pairing")
         case .codeShown: (2, "Open Developer Mode in Settings")
         case .peerConnected: (3, "Complete pairing in Settings")
         case .saving: (4, "Saving pairing")
         case .saved, .ready: (5, "Pairing saved")
         }
-        task.updateTitle("Pairing with SkyPhone", subtitle: status.1)
-        task.progress.completedUnitCount = status.0
+    }
+
+    private func startHeartbeat(_ id: String) {
+        heartbeat?.cancel()
+        let interval = heartbeatInterval
+        heartbeat = Task { @MainActor [weak self] in
+            while true {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, self.identifier == id, let work = self.task else { return }
+                // Stay inside the current phase. Only a real milestone moves to the next.
+                let ceiling = min((Self.status(self.phase).0 + 1) * Self.unitsPerPhase,
+                                  Self.phases * Self.unitsPerPhase) - 1
+                if work.progress.completedUnitCount < ceiling {
+                    work.progress.completedUnitCount += 1
+                }
+            }
+        }
     }
 
     func finish(success: Bool) {
         pendingHandoff = nil
+        heartbeat?.cancel()
+        heartbeat = nil
         guard let id = identifier else { return }
         identifier = nil
         if let work = task {

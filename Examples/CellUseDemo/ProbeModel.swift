@@ -618,8 +618,10 @@ final class ProbeModel {
             } catch {
                 if !Task.isCancelled, evidence.generation == generation {
                     if let detail = error as? PairSetupFailure {
-                        fail(DeviceHubError.pairingRejected)
-                        if pairingAttempt?.fail(.rejected) == true {
+                        // The phone answered with a proof for different digits.
+                        let wrongCode = detail.reason == .auth && detail.stage == .responseReceived
+                        fail(wrongCode ? DeviceHubError.incorrectPairingCode : DeviceHubError.pairingRejected)
+                        if pairingAttempt?.fail(wrongCode ? .incorrectCode : .rejected) == true {
                             needsPairingSaveRecovery = detail.needsSaveRecovery
                             recordPairing(detail: detail)
                         }
