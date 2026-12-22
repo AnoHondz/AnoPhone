@@ -90,7 +90,9 @@ struct VPNConflictScreen: View {
                             .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                         Text("SkyPhone couldn’t reach this device through your current VPN. If you need it for work or ChatGPT, tap Cancel to keep it connected.")
                         Text("Already using Shadowrocket?").font(.headline)
-                        Text("In Settings, scroll to Misc and turn on Include Routes 10.7.0.1/32. Reconnect Shadowrocket, then return to SkyPhone and try again.")
+                        Text("Open Shadowrocket’s Settings tab and scroll down to Misc. If you see Include Routes 10.7.0.1/32, turn it on, reconnect Shadowrocket, then return to SkyPhone and try again.")
+                        Text("Can’t find the switch? Tap Cancel to keep your VPN connected. Check for a Shadowrocket update in the App Store.")
+                            .accessibilityIdentifier("vpnMissingRouteHelp")
                         Link("Shadowrocket on the App Store", destination: URL(string: "https://apps.apple.com/app/id932747118")!)
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("vpnShadowrocketStore")
@@ -195,14 +197,17 @@ struct VPNConflictScreen: View {
 
 struct VPNRecoveryActions: View {
     let model: ProbeModel
+    var showCheckAgain = true
     let disconnect: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Button { model.checkVPNReachability() } label: {
-                Label(model.checkingVPN ? "Checking…" : "Check again", systemImage:"arrow.clockwise")
-                    .frame(minHeight:44)
-            }.disabled(model.checkingVPN)
+            if showCheckAgain {
+                Button { model.checkVPNReachability() } label: {
+                    Label(model.checkingVPN ? "Checking…" : "Check again", systemImage:"arrow.clockwise")
+                        .frame(minHeight:44)
+                }.disabled(model.checkingVPN)
+            }
             Button("Disconnect SkyPhone VPN", role:.destructive) {
                 guard !model.localConnection.usingExistingRoute else {
                     model.clearVPNWarning()
