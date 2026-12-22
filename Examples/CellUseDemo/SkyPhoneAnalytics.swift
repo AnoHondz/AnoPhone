@@ -137,6 +137,7 @@ enum SkyPhoneAnalytics {
         ]
         properties["pair_background_source"] = attempt.failure == .backgroundDenied ? "denied" :
             attempt.continuedProcessingGranted ? "continued" : shortLease ? "shortLease" : "none"
+        if let source = attempt.cancellationSource { properties["pair_cancel_source"] = source.rawValue }
         if let failure = attempt.failure { properties["reason"] = failure.rawValue }
         if let backgroundSeconds { properties["pair_background_seconds"] = backgroundSeconds }
         if let remainingSeconds { properties["pair_background_remaining_seconds"] = remainingSeconds }

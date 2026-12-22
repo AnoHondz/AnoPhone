@@ -4,6 +4,10 @@ public struct PairingAttempt: Sendable {
     public enum Phase: String, Sendable {
         case starting, codeShown, peerConnected, saving, saved, ready
     }
+    public enum CancellationSource: String, Sendable {
+        case restart, setupClosed, cleanup, taskCancelled
+    }
+    public private(set) var cancellationSource: CancellationSource?
     public enum Failure: String, Sendable {
         case timedOut, backgroundDenied, backgroundExpired, incorrectCode, rejected, authentication
         case connectionLost, secureConnectionFailed, corruptRecord
@@ -58,9 +62,10 @@ public struct PairingAttempt: Sendable {
         }
     }
 
-    public mutating func fail(_ reason: Failure) -> Bool {
+    public mutating func fail(_ reason: Failure, cancellationSource: CancellationSource = .cleanup) -> Bool {
         guard failure == nil, phase != .ready else { return false }
         failure = reason
+        if reason == .cancelled { self.cancellationSource = cancellationSource }
         return true
     }
 }

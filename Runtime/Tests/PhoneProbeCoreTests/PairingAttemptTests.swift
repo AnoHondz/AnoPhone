@@ -85,3 +85,15 @@ func codeEntryDoesNotCancelSaving(seconds: Int) {
     #expect(!attempt.expired(at: start + .seconds(600)))
     #expect(!PairingAttempt().continuedProcessingGranted)
 }
+
+@Test func firstCancellationSourceSurvivesCleanup() {
+    var attempt = PairingAttempt(now: .now)
+    #expect(attempt.advance(to: .codeShown, now: .now) == true)
+    #expect(attempt.fail(.cancelled, cancellationSource: .restart) == true)
+    #expect(attempt.fail(.cancelled) == false)
+    #expect(attempt.cancellationSource == .restart)
+    var expired = PairingAttempt(now: .now)
+    #expect(expired.fail(.backgroundExpired) == true)
+    #expect(expired.fail(.cancelled, cancellationSource: .setupClosed) == false)
+    #expect(expired.cancellationSource == nil)
+}

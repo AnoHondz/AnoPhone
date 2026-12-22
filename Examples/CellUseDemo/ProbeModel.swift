@@ -519,8 +519,9 @@ final class ProbeModel {
                                       shortLease: backgroundLease != .invalid)
     }
 
-    func pairingFailed(_ failure: PairingAttempt.Failure) {
-        if pairingAttempt?.fail(failure) == true { recordPairing() }
+    func pairingFailed(_ failure: PairingAttempt.Failure,
+                       cancellationSource: PairingAttempt.CancellationSource = .cleanup) {
+        if pairingAttempt?.fail(failure, cancellationSource: cancellationSource) == true { recordPairing() }
     }
 
     func pairingAdvanced(_ phase: PairingAttempt.Phase) {
@@ -563,7 +564,7 @@ final class ProbeModel {
                 if self.evidence.generation == generation {
                     self.pairingWork.finish(success: self.pairedNow)
                     if !self.pairedNow {
-                        self.pairingFailed(Task.isCancelled ? .cancelled : .transport)
+                        self.pairingFailed(Task.isCancelled ? .cancelled : .transport, cancellationSource: .taskCancelled)
                     }
                     self.pairing = false
                     self.pairingCode = nil

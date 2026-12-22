@@ -217,6 +217,9 @@ struct PhoneSetup: View {
         .toolbar {
             ToolbarItem(placement:.cancellationAction) {
                 Button((busy && stage != .reveal) || stage == .choose ? "Cancel" : "Close") {
+                    if stage == .pairing, model.pairing, !model.pairedNow {
+                        model.pairingFailed(.cancelled, cancellationSource: .setupClosed)
+                    }
                     journey.record(.exited)
                     if stage == .reveal { endDiscovery() }
                     else if busy || stage == .choose { disconnect() }
@@ -350,7 +353,8 @@ struct PhoneSetup: View {
             if let code = model.pairingCode {
                 VStack(alignment:.leading,spacing:14) {
                     if model.pairingAttempt?.phase != .peerConnected {
-                        item("gearshape.fill","Switch back to Settings","Tap “Pair with \(model.pairingHostName)”, then Pair.")
+                        item("gearshape.fill",handoff.offerHelp && waitingForPeer ? "Keep using this code" : "Switch back to Settings",
+                             "In Settings, tap “Pair with \(model.pairingHostName)”, then Pair.")
                         Divider()
                     }
                     item("lock.fill","Enter Passcode","Use your usual \(deviceName) unlock passcode. Never use the code below.")
@@ -366,7 +370,7 @@ struct PhoneSetup: View {
                     Text("Return here when pairing is complete.").font(.subheadline)
                 } else if waitingForPeer {
                     if handoff.offerHelp {
-                        Text("Can’t find \(model.pairingHostName)? Reopen Developer Mode or restart pairing.")
+                        Text("Can’t find \(model.pairingHostName)? Reopen Developer Mode in Settings.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     Menu {
@@ -374,9 +378,9 @@ struct PhoneSetup: View {
                         Button("Restart pairing") {
                             Task { @MainActor in
                                 // Recheck at cancellation time. Saving may have started since the tap.
-                                guard stage == .pairing, model.pairing, !model.pairedNow,
-                                      model.pairingAttempt?.canRetryDeveloperMode == true else { return }
+                                guard waitingForPeer, !model.pairedNow else { return }
                                 journey.record(.recovery(.restartPairing))
+                                model.pairingFailed(.cancelled, cancellationSource: .restart)
                                 work?.cancel()
                                 stage = .starting
                                 // Let the old host release its listener before advertising again.
