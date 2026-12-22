@@ -361,13 +361,13 @@ struct PhoneSetup: View {
             if let code = model.pairingCode {
                 VStack(alignment:.leading,spacing:14) {
                     if model.pairingAttempt?.phase != .peerConnected {
-                        item("gearshape.fill",handoff.offerHelp && waitingForPeer ? "Keep using this code" : "Switch back to Settings",
-                             "In Settings, tap “Pair with \(model.pairingHostName)”, then Pair.")
+                        item("gearshape.fill","Open Settings",
+                             "Privacy & Security → Developer Mode\nTap “Pair with \(model.pairingHostName)”, then Pair.")
                         Divider()
                     }
-                    item("lock.fill","Enter Passcode","Use your usual \(deviceName) unlock passcode. Never use the code below.")
+                    item("lock.fill","If you see “Enter Passcode”","Use your usual \(deviceName) unlock passcode. Never use the code below.")
                     Divider()
-                    Text("Only for the pairing code prompt")
+                    Text("Only for “Enter Pairing Code”")
                         .font(.headline).multilineTextAlignment(.center).frame(maxWidth:.infinity)
                     Text(verbatim:code)
                         .font(.system(size:40,weight:.bold,design:.monospaced))
@@ -378,7 +378,7 @@ struct PhoneSetup: View {
                     Text("Return here when pairing is complete.").font(.subheadline)
                 } else if waitingForPeer {
                     if handoff.offerHelp {
-                        Text("Can’t find \(model.pairingHostName)? Reopen Developer Mode in Settings.")
+                        Text("Can’t find \(model.pairingHostName)? Reopen Developer Mode and keep using this code.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     Menu {
