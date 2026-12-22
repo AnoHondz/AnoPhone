@@ -13,6 +13,11 @@ struct ExistingLocalRouteTests {
         #expect(result == nil)
     }
 
+    @Test func darwinSelectsSourceBeforeProbe() {
+        let loopback = inet_addr("127.0.0.1")
+        #expect(ExistingLocalRoute.selectedSource(for:loopback) == loopback)
+    }
+
     @Test func tcpChecksLocalRoundTripOnAnotherAddress() async {
         let address = inet_addr("127.0.0.1")
         let route = ExistingLocalRoute.Route(index:if_nametoindex("lo0"), address:address)

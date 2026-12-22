@@ -72,16 +72,23 @@ enum ExistingLocalRoute {
 
     // UDP connect selects a source address without transmitting. A forced route
     // would not prove that the unbound phone client uses the same interface.
-    static func current() -> Route? {
+    static func selectedSource(for destination: in_addr_t) -> in_addr_t? {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
-        var peer = endpoint(inet_addr(TunnelConfiguration.standard.deviceAddress))
+        var peer = endpoint(destination)
+        // Darwin rejects UDP connect to port zero (EADDRNOTAVAIL). No data is sent.
+        peer.sin_port = UInt16(49152).bigEndian
         var local = sockaddr_in()
         var length = size
         guard withAddress(&peer, { Darwin.connect(fd,$0,size) }) == 0,
-              withAddress(&local, { getsockname(fd,$0,&length) }) == 0,
-              local.sin_addr.s_addr != peer.sin_addr.s_addr else { return nil }
+              withAddress(&local, { getsockname(fd,$0,&length) }) == 0 else { return nil }
+        return local.sin_addr.s_addr
+    }
+
+    static func current() -> Route? {
+        let peer = inet_addr(TunnelConfiguration.standard.deviceAddress)
+        guard let source = selectedSource(for:peer), source != peer else { return nil }
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let head else { return nil }
         defer { freeifaddrs(head) }
@@ -93,7 +100,7 @@ enum ExistingLocalRoute {
             guard let addr = item.ifa_addr, addr.pointee.sa_family == AF_INET,
                   item.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
             let ip = addr.withMemoryRebound(to:sockaddr_in.self, capacity:1) { $0.pointee.sin_addr }
-            guard ip.s_addr == local.sin_addr.s_addr else { continue }
+            guard ip.s_addr == source else { continue }
             let index = if_nametoindex(item.ifa_name)
             guard index != 0, match == nil,
                   candidate(name:String(cString:item.ifa_name), up:true, address:withUnsafeBytes(of:ip){ Array($0) })
