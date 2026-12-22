@@ -29,6 +29,8 @@ struct GlideHome: View {
     @State private var live = GlideLive()
     @AppStorage("glide.connectedOnce") private var returning = false
     @State private var reconnect: Task<Void,Never>?
+    @State private var cellularStep: CellularStartup?
+    @State private var cellularMessage = ""
     private var canStart: Bool { returning || model.phoneReady }
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
@@ -176,7 +178,7 @@ struct GlideHome: View {
 
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
-        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest,
+        guard cellularStep == nil, !live.active, reconnect == nil, !account.busy, !setup, !localTest,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
@@ -227,7 +229,75 @@ struct GlideHome: View {
         else { startSession() }
     }
 
+    private func cancelCellularStartup() {
+        reconnect?.cancel()
+        cellularStep = nil
+        problem = "If you paused Cellular Data, turn it back on in Control Center."
+        if reconnect == nil && !model.closing && !live.active && (model.hasSession || model.discoveryActive) {
+            reconnect = Task { @MainActor in
+                defer { reconnect = nil }
+                await model.stop()
+            }
+        }
+    }
+
+    private func continueCellularStartup() {
+        guard let step = cellularStep, reconnect == nil, phase == .active, !live.active else { return }
+        cellularMessage = ""
+        reconnect = Task { @MainActor in
+            defer { reconnect = nil }
+            let path = await CellularStartup.Path.sample()
+            guard !Task.isCancelled, cellularStep == step else {
+                if !model.closing && !live.active { await model.stop() }
+                return
+            }
+            guard phase == .active else { return }
+            guard step.accepts(path) else {
+                cellularMessage = step == .pause
+                    ? "Turn off Cellular Data or join Wi-Fi, then retry."
+                    : "Waiting for cellular data or Wi-Fi. Try again once connected."
+                return
+            }
+            guard account.signedIn, !account.checkingAccess, !account.busy,
+                  !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck,
+                  !model.backgrounded, !live.active else {
+                cellularStep = nil
+                problem = "If you paused Cellular Data, turn it back on in Control Center."
+                if !model.closing && !live.active { await model.stop() }
+                return
+            }
+
+            if step == .resume {
+                cellularStep = nil
+                guard model.readyToStream, model.localConnection.status == .connected else {
+                    problem = "Phone control was interrupted. Tap Start session to reconnect."
+                    if !model.closing { await model.stop() }
+                    return
+                }
+                model.checkVPNReachability()
+                let meter = Task { await account.usage() }
+                live.start(model,account,meter:meter,tappedAt:ProcessInfo.processInfo.systemUptime)
+                return
+            }
+
+            // Restore only the previously approved local route. Never prompt
+            // for a different VPN or launch voice during the offline step.
+            do {
+                guard model.localConnection.status == .connected else { throw GlideReconnectError.tunnel }
+                try await model.restorePhone()
+                guard !Task.isCancelled, phase == .active, !model.backgrounded,
+                      cellularStep == .pause, model.readyToStream else { throw CancellationError() }
+                cellularStep = .resume
+            } catch {
+                cellularStep = nil
+                problem = "Turn Cellular Data back on if you paused it. Join Wi-Fi and try again."
+                if !model.closing && !live.active { await model.stop() }
+            }
+        }
+    }
+
     private func startSession(checkNotifications: Bool = true) {
+        guard cellularStep == nil else { return }
         guard reconnect == nil, !live.active, account.signedIn, !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         problem = ""
         reconnect = Task { @MainActor in
@@ -258,6 +328,16 @@ struct GlideHome: View {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 SkyPhoneAnalytics.gate(.blocked, reason:.restoreFailed)
                 if let issue = error as? DiscoveryIssue {
+                    if issue == .verificationFailed,
+                       let id = UserDefaults.standard.string(forKey:"glide.lastPhone"),
+                       CellularStartup.eligible(await model.verification(for:id)?.1),
+                       await CellularStartup.Path.sample() == .cellular,
+                       !Task.isCancelled, phase == .active, !model.backgrounded,
+                       model.localConnection.status == .connected, !live.active {
+                        cellularMessage = ""
+                        cellularStep = .pause
+                        return
+                    }
                     problem = issue.guidance
                     return
                 }
@@ -575,10 +655,21 @@ struct GlideHome: View {
         .multilineTextAlignment(.center).foregroundStyle(ink).tint(blue)
         .background(LinearGradient(colors:[Color(red:0.88,green:0.94,blue:1),Color(red:0.98,green:0.99,blue:1)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
         .preferredColorScheme(.light)
-        .accessibilityHidden(vpnChoice.presented)
-        .allowsHitTesting(!vpnChoice.presented)
+        .accessibilityHidden(vpnChoice.presented || cellularStep != nil)
+        .allowsHitTesting(!vpnChoice.presented && cellularStep == nil)
         .overlay {
-            if vpnChoice.presented {
+            if let cellularStep {
+                CellularStartupView(step:cellularStep, working:reconnect != nil, message:cellularMessage,
+                                    cancel:cancelCellularStartup, proceed:continueCellularStartup)
+                    .task(id:cellularStep) {
+                        // Do not hold a local screen session indefinitely if the
+                        // owner walks away before turning data back on.
+                        guard cellularStep == .resume else { return }
+                        do { try await Task.sleep(for:.seconds(90)) } catch { return }
+                        guard !Task.isCancelled, self.cellularStep == .resume else { return }
+                        cancelCellularStartup()
+                    }
+            } else if vpnChoice.presented {
                 NavigationStack {
                     VPNConflictScreen(offerDownload: false) { allow in
                         vpnChoice.resolve(allow && phase == .active)
@@ -587,9 +678,15 @@ struct GlideHome: View {
             }
         }
         .onChange(of: phase) { _, next in
-            if next == .background { vpnChoice.resolve(false) }
+            if next == .background {
+                vpnChoice.resolve(false)
+                if cellularStep != nil { cancelCellularStartup() }
+            }
         }
-        .onDisappear { vpnChoice.resolve(false) }
+        .onDisappear {
+            vpnChoice.resolve(false)
+            if cellularStep != nil { cancelCellularStartup() }
+        }
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
         .onOpenURL { url in
