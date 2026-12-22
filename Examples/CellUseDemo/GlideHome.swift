@@ -652,6 +652,11 @@ struct GlideHome: View {
                 }
             }
         }
+        // SwiftUI may publish .inactive after the process has already
+        // backgrounded. Request at UIKit's earlier edge when possible.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            if model.pairing { model.prepareForSettings() }
+        }
         .onChange(of:phase) { _, phase in
             if phase == .background {
                 resumeAfterNotifications = false

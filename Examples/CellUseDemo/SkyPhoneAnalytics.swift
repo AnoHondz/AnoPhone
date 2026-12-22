@@ -129,12 +129,14 @@ enum SkyPhoneAnalytics {
     }
 
     static func trackPairing(_ attempt: PairingAttempt, backgrounded: Bool, detail: PairSetupFailure? = nil,
-                             backgroundSeconds: Int? = nil, remainingSeconds: Int? = nil) {
+                             backgroundSeconds: Int? = nil, remainingSeconds: Int? = nil, shortLease: Bool = false) {
         var properties: Properties = [
             "phase": attempt.phase.rawValue,
             "elapsed_seconds": attempt.elapsed(),
             "backgrounded": backgrounded
         ]
+        properties["pair_background_source"] = attempt.failure == .backgroundDenied ? "denied" :
+            attempt.continuedProcessingGranted ? "continued" : shortLease ? "shortLease" : "none"
         if let failure = attempt.failure { properties["reason"] = failure.rawValue }
         if let backgroundSeconds { properties["pair_background_seconds"] = backgroundSeconds }
         if let remainingSeconds { properties["pair_background_remaining_seconds"] = remainingSeconds }

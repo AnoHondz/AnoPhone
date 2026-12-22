@@ -24,6 +24,10 @@ final class PairingBackgroundWork {
     }
 
     func prepareForSettings() {
+        // Permission sheets can make the app inactive before there is a code.
+        // Keep the one-shot request armed for the actual Settings handoff.
+        guard phase == .codeShown || phase == .peerConnected,
+              UIApplication.shared.applicationState != .background else { return }
         let request = pendingHandoff
         pendingHandoff = nil
         request?()
@@ -51,8 +55,8 @@ final class PairingBackgroundWork {
                     Task { @MainActor in
                         guard let self, self.identifier == id else { return }
                         journey?.record(.execution(.expired))
-                        self.finish(success: false)
                         expired()
+                        self.finish(success: false)
                     }
                 }
                 work.progress.totalUnitCount = 5
@@ -83,6 +87,10 @@ final class PairingBackgroundWork {
 
     func update(_ next: PairingAttempt.Phase) {
         phase = next
+        // A code may arrive between resign-active and entering background.
+        // Already in background, use the short lease and retain the request
+        // for a later foreground handoff of the same live challenge.
+        if next == .codeShown, UIApplication.shared.applicationState == .inactive { prepareForSettings() }
         guard let task else { return }
         let status: (Int64, String) = switch next {
         case .starting: (1, "Starting pairing")

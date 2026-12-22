@@ -487,6 +487,9 @@ final class ProbeModel {
 
     func cancelPairing() async {
         guard pairing, let pairingTask else { return }
+        // Claim the outcome synchronously before a queued expiration callback.
+        if !pairedNow { pairingFailed(.cancelled) }
+        pairingWork.finish(success: pairedNow)
         pairingTask.cancel()
         await pairingTask.value
     }
@@ -509,7 +512,8 @@ final class ProbeModel {
             pairingSummary? += "]"
         }
         SkyPhoneAnalytics.trackPairing(attempt, backgrounded: backgrounded, detail: detail,
-                                      backgroundSeconds: elapsed, remainingSeconds: budget)
+                                      backgroundSeconds: elapsed, remainingSeconds: budget,
+                                      shortLease: backgroundLease != .invalid)
     }
 
     func pairingFailed(_ failure: PairingAttempt.Failure) {
@@ -547,8 +551,7 @@ final class ProbeModel {
                 self.endBackgroundLease()
             }, expired: { [weak self] in
                 guard let self, self.evidence.generation == generation, self.pairing, !self.pairedNow else { return }
-                self.pairingFailed(.backgroundExpired)
-                self.pairingTask?.cancel()
+                self.interruptPairing(.backgroundExpired)
             })
         }
         pairingTask = Task { [weak self] in
@@ -925,11 +928,11 @@ final class ProbeModel {
         continuedWork.finish(success: false)
         closing = true
         discoveryStoppedByUser = true
-        await availability.stop()
-        let generation = evidence.generation
         if pairing && !pairedNow { pairingFailed(.cancelled) }
         pairingWork.finish(success: pairedNow)
         pairingTask?.cancel()
+        await availability.stop()
+        let generation = evidence.generation
         connectTask?.cancel()
         probeTask?.cancel()
         eventsTask?.cancel()
@@ -1118,10 +1121,19 @@ final class ProbeModel {
     func prepareForSettings() {
         // Inactive also covers temporary interruptions. If the early request
         // fails, sceneChanged will check again at the actual background transition.
-        if pairing && !pairedNow {
+        if pairing && !pairedNow && !backgrounded && pairingAttempt?.failure == nil {
             pairingWork.prepareForSettings()
             beginBackgroundLease(preflight: true)
         }
+    }
+
+    private func interruptPairing(_ reason: PairingAttempt.Failure) {
+        guard pairing, !pairedNow, pairingAttempt?.failure == nil else { return }
+        // A commit may have reached the vault before its acknowledgement.
+        // Reconcile saved records on retry rather than replacing the challenge.
+        if pairingAttempt?.phase == .saving { needsPairingSaveRecovery = true }
+        pairingFailed(reason)
+        pairingTask?.cancel()
     }
 
     private var leaseID: UUID?
@@ -1133,10 +1145,18 @@ final class ProbeModel {
         backgroundLease = UIApplication.shared.beginBackgroundTask(withName: "PhoneProbe") { [weak self] in
             Task { @MainActor in
                 guard let self, self.leaseID == id, self.evidence.generation == generation else { return }
-                if self.pairing && !self.pairedNow { self.pairingFailed(.backgroundExpired) }
                 self.recordLifecycle(.backgroundLeaseExpired)
+                if self.pairing {
+                    // A short lease expiring while the app is active cannot
+                    // invalidate the pairing. Never tear down unrelated work.
+                    if self.backgrounded || UIApplication.shared.applicationState == .background {
+                        self.interruptPairing(.backgroundExpired)
+                        self.pairingWork.finish(success: self.pairedNow)
+                    }
+                    self.endBackgroundLease()
+                    return
+                }
                 self.evidence.expireBackgroundLease(generation: generation)
-                self.pairingTask?.cancel()
                 self.connectTask?.cancel()
                 self.probeTask?.cancel()
                 self.eventsTask?.cancel()
@@ -1149,8 +1169,8 @@ final class ProbeModel {
         if backgroundLease == .invalid {
             leaseID = nil
             if !preflight && pairing && !pairedNow {
-                pairingFailed(.backgroundDenied)
-                pairingTask?.cancel()
+                interruptPairing(.backgroundDenied)
+                pairingWork.finish(success: false)
             }
             return
         }

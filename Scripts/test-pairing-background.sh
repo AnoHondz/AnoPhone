@@ -58,6 +58,7 @@ final class BGContinuedProcessingTaskRequest {
         }
         func begin() {
             arm()
+            work.update(.codeShown)
             work.prepareForSettings()
         }
         arm()
@@ -66,7 +67,25 @@ final class BGContinuedProcessingTaskRequest {
         work.finish(success:false)
         work.prepareForSettings()
         precondition(scheduler.callbacks.isEmpty)
+        // A permission interruption before code issuance preserves the request.
+        arm()
         UIApplication.shared.applicationState = .inactive
+        work.prepareForSettings()
+        precondition(scheduler.callbacks.isEmpty)
+        UIApplication.shared.applicationState = .active
+        work.update(.codeShown)
+        precondition(scheduler.callbacks.isEmpty)
+        work.prepareForSettings() // UIKit willResignActive, still foreground.
+        UIApplication.shared.applicationState = .inactive
+        work.prepareForSettings() // SwiftUI callback for the same departure.
+        precondition(scheduler.callbacks.count == 1)
+        work.finish(success:false)
+        // A code arriving while inactive needs no further transition.
+        arm()
+        work.prepareForSettings()
+        work.update(.codeShown)
+        precondition(scheduler.callbacks.count == 2)
+        work.finish(success:false)
         scheduler.refuse = true
         begin()
         precondition(!work.running && outcomes == ["fallback"])
@@ -78,6 +97,7 @@ final class BGContinuedProcessingTaskRequest {
         scheduler.reject = false
         begin()
         let old = scheduler.callbacks.last!
+        UIApplication.shared.applicationState = .active
         arm()
         work.update(.codeShown)
         let beforeHandoff = scheduler.callbacks.count
@@ -110,9 +130,15 @@ final class BGContinuedProcessingTaskRequest {
         for _ in 0..<100 where work.running { await Task.yield() }
         precondition(!work.running && expirations == 1 && final.completions == [false])
         precondition(outcomes.suffix(3) == ["granted","granted","expired"])
+        // No scheduling from background. Keep the next real departure eligible.
+        let count = scheduler.callbacks.count
         UIApplication.shared.applicationState = .background
         begin()
-        precondition(outcomes.last == "fallback")
+        precondition(scheduler.callbacks.count == count)
+        UIApplication.shared.applicationState = .inactive
+        work.prepareForSettings()
+        precondition(scheduler.callbacks.count == count+1)
+        work.finish(success:false)
         print("Pairing scheduler fallback, stale callbacks, progress and cleanup passed")
     }
 }
