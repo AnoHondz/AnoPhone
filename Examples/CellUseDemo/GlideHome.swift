@@ -23,6 +23,7 @@ private struct PresentedReply: Identifiable {
 }
 
 struct GlideHome: View {
+    @State private var vpnChoice = VPNChoice()
     @State private var model = ProbeModel()
     @State private var account = GlideAccount()
     @State private var live = GlideLive()
@@ -216,7 +217,7 @@ struct GlideHome: View {
             do {
                 guard !Task.isCancelled else { return }
                 let meter = Task { await account.usage() }
-                do { try await model.restorePhone() }
+                do { try await model.restorePhone(confirmSwitch:vpnChoice.confirm) }
                 catch { meter.cancel(); throw error }
                 guard !Task.isCancelled, phase == .active, !model.backgrounded,
                       account.signedIn, !account.skydiveAccessDenied else {
@@ -226,7 +227,7 @@ struct GlideHome: View {
                 }
                 live.start(model,account,meter:meter,tappedAt:tap)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 SkyPhoneAnalytics.gate(.blocked, reason:.restoreFailed)
                 if let issue = error as? DiscoveryIssue {
                     problem = issue.guidance
@@ -563,6 +564,7 @@ struct GlideHome: View {
                 live.clearSessionMessage()
             }
         }
+        .vpnChoice(vpnChoice)
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
         .sheet(item:$expandedReply) { reply in
             NavigationStack {
@@ -1103,6 +1105,7 @@ private struct RunEventRow: View {
 }
 
 private struct PhoneTapCheck: View {
+    @State private var vpnChoice = VPNChoice()
     let model: ProbeModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -1139,6 +1142,7 @@ private struct PhoneTapCheck: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.disabled(running) }
         }
+        .vpnChoice(vpnChoice)
         .interactiveDismissDisabled(running)
         .onChange(of: phase) { _, next in
             if running && next != .active {
@@ -1163,7 +1167,7 @@ private struct PhoneTapCheck: View {
         let keepVPN = model.localConnection.status == .connected
         status = "Connecting to this iPhone…"
         do {
-            try await model.restorePhone()
+            try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
             try Task.checkCancellation()
             // The first frame can predate the new connection’s marker.
             let start = Date()

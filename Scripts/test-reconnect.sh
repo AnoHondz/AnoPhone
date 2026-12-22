@@ -135,7 +135,7 @@ struct Frame {
     var inputReady = true, layoutReady = true
     var phoneReady:Bool { hasSession && latestFrame != nil && inputReady && layoutReady }
     let localConnection = Tunnel()
-    func connectLocalVPN() async throws { try await localConnection.connect(displayName:"SkyPhone") }
+    func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws { try await localConnection.connect(displayName:"SkyPhone") }
     var devices = [DeviceSummary(id:.init(rawValue:"one"))]
     var opened:String?
     enum Failure { case peerAuthenticationFailed, pairingRejected, secureConnectionFailed }

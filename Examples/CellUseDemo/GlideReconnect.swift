@@ -19,7 +19,7 @@ enum DiscoveryIssue: String, Error {
 
     var guidance: String {
         switch self {
-        case .vpnDisconnected: "SkyPhone’s VPN disconnected. Pause any other VPN, then try again to reconnect SkyPhone."
+        case .vpnDisconnected: "The local connection was interrupted. Try again to reconnect SkyPhone."
         case .localNetworkDenied: "Allow Local Network for SkyPhone in Settings, then return and try again."
         case .verificationRejected: "Your iPhone rejected the saved pairing. Pair again in Developer Mode."
         case .verificationFailed: "SkyPhone found your iPhone but couldn’t verify the connection. Keep it unlocked with Wi-Fi on and try again."
@@ -147,7 +147,7 @@ enum PreparationStep: UInt8 {
     }
 
     // Called only following an explicit Start. Never start pairing here.
-    func restorePhone() async throws {
+    func restorePhone(confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         try Task.checkCancellation()
         if readyToStream { return }
         guard agentRun?.active != true, !pairing else { throw GlideReconnectError.busy }
@@ -160,7 +160,8 @@ enum PreparationStep: UInt8 {
         // Stop already closed the transport. Keep the idle paired client.
         if hasSession || connecting || discoveryActive { await stop() }
         try Task.checkCancellation()
-        do { try await connectLocalVPN() }
+        do { try await connectLocalVPN(confirmSwitch:confirmSwitch) }
+        catch is CancellationError { throw CancellationError() }
         catch { try Task.checkCancellation(); throw GlideReconnectError.tunnel }
         try Task.checkCancellation()
         await prepare()

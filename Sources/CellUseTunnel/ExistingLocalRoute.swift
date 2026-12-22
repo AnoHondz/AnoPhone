@@ -7,6 +7,50 @@ import Foundation
 /// tunnel address and a round trip to this process's own ephemeral UDP port.
 /// This is a routing check only. Native pairing and peer verification still apply.
 enum ExistingLocalRoute {
+    // A tunnel is a hint, not proof that a particular VPN is active.
+    // Ignore dormant and link-local-only interfaces commonly present on iOS.
+    static func candidate(name: String, up: Bool, address: [UInt8]) -> Bool {
+        guard up, ["utun", "ipsec", "ppp"].contains(where: { name.hasPrefix($0) }) else { return false }
+        switch address.count {
+        case 4:
+            return address[0] != 0 && address[0] != 127 && !address.starts(with: [169, 254])
+        case 16:
+            return address[0] & 0xe0 == 0x20 || address[0] & 0xfe == 0xfc
+        default:
+            return false
+        }
+    }
+
+    static func activeTunnels() throws -> Set<UInt32> {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let head else { throw TunnelError.connectionStopped }
+        defer { freeifaddrs(head) }
+        var indices = Set<UInt32>()
+        var cursor: UnsafeMutablePointer<ifaddrs>? = head
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+            let item = entry.pointee
+            guard let address = item.ifa_addr else { continue }
+            let bytes: [UInt8]
+            switch Int32(address.pointee.sa_family) {
+            case AF_INET:
+                let ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                bytes = withUnsafeBytes(of: ip) { Array($0) }
+            case AF_INET6:
+                let ip = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                bytes = withUnsafeBytes(of: ip) { Array($0) }
+            default: continue
+            }
+            if candidate(name: String(cString: item.ifa_name), up: item.ifa_flags & UInt32(IFF_UP) != 0,
+                         address: bytes) {
+                let index = if_nametoindex(item.ifa_name)
+                guard index != 0 else { throw TunnelError.connectionStopped }
+                indices.insert(index)
+            }
+        }
+        return indices
+    }
+
     static func interfaceIndex() -> UInt32? {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let head else { return nil }

@@ -38,3 +38,13 @@ computer. Verify the switch is absent first. Follow the [setup guide](../../Docs
 and record whether the switch appears after VPN setup. After the user
 enables it and restarts, reopen SkyPhone, verify the tunnel reconnects and check that a new pairing code works. Record any
 later developer image error separately. Keep passcodes and pairing data private.
+
+## VPN choice
+
+Run `testVPNChoice` on a Debug simulator. It injects a possible conflict,
+checks the help disclosure, keeps the current connection, then retries and
+chooses SkyPhone. The simulated Local Network denial marks the next step.
+No VPN profile changes in this test. On a physical iPhone, check ordinary
+Wi-Fi and cellular for false prompts, verify a compatible route stays active,
+and verify Keep and dismissal leave an incompatible test VPN connected.
+Only test switching on a device where interrupting the VPN is acceptable.

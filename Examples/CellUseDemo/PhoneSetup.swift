@@ -9,6 +9,7 @@ import UserNotifications
 
 struct PhoneSetup: View {
     @Bindable var model: ProbeModel
+    @State private var vpnChoice = VPNChoice()
     var continueToNotifications: (() -> Void)? = nil
     @State private var offerNotifications = false
     @Environment(\.dismiss) private var dismiss
@@ -296,6 +297,7 @@ struct PhoneSetup: View {
         .onChange(of:model.phoneReady) { _, ready in
             if stage == .ready && !ready && !tools { stage = .welcome }
         }
+        .vpnChoice(vpnChoice)
         .sheet(isPresented:$showingFeedback) {
             if let endpoint = SendFeedback.endpoint {
                 NavigationStack {
@@ -347,7 +349,7 @@ struct PhoneSetup: View {
             developerModeInstructions
         case .welcome, .starting:
             VStack(spacing:18) {
-                item("shield","VPN configuration","Tap Allow if asked. SkyPhone may replace your current VPN, which can interrupt ChatGPT.")
+                item("shield","VPN configuration","Tap Allow if asked to set up local phone control.")
                 item("network","Local network","Tap Allow so SkyPhone can find this iPhone.")
             }.card()
         case .reveal where discoveryStatus == .denied:
@@ -408,6 +410,9 @@ struct PhoneSetup: View {
             }
         case .ready:
             VStack(spacing:16) {
+                if model.localConnection.usingExistingRoute {
+                    item("shield.lefthalf.filled","Using your current VPN","SkyPhone kept your existing connection.")
+                }
                 item("checkmark.circle.fill","Screen connected","SkyPhone can see this iPhone locally.")
                 item("hand.tap.fill","Touch controls ready","Return to SkyPhone during a live session to stop it.")
             }.card()
@@ -767,10 +772,17 @@ struct PhoneSetup: View {
             }
             journey.record(.step(.vpn))
             do {
-                if !simulatedVPN { try await model.connectLocalVPN() }
-            }
-            catch {
-                if !Task.isCancelled { journey.record(.blocked(.vpnFailed)); fail("Allow SkyPhone to add a VPN configuration. If another VPN is active, pause it first.") }
+                #if DEBUG && targetEnvironment(simulator)
+                if simulatedVPN && ProcessInfo.processInfo.arguments.contains("-simulateVPNConflict") {
+                    guard await vpnChoice.confirm() else { throw CancellationError() }
+                }
+                #endif
+                if !simulatedVPN { try await model.connectLocalVPN(confirmSwitch: vpnChoice.confirm) }
+            } catch is CancellationError {
+                if !Task.isCancelled { stage = .welcome }
+                return
+            } catch {
+                if !Task.isCancelled { journey.record(.blocked(.vpnFailed)); fail("SkyPhone couldn’t connect. Try again and tap Allow if asked to add a VPN configuration. If your VPN is required, check with your provider or IT team.") }
                 return
             }
             guard !Task.isCancelled else { return }

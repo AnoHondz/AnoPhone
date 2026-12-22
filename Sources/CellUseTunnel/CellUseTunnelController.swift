@@ -25,7 +25,8 @@ public final class CellUseTunnelController {
     /// Saves the profile (iOS can ask for consent), starts it, and waits for connected.
     /// The timeout covers tunnel startup, not time spent in the system consent dialog.
     public func connect(configuration: TunnelConfiguration = .standard,
-                        displayName: String = "cell-use local connection") async throws {
+                        displayName: String = "cell-use local connection",
+                        confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         guard !busy else { throw TunnelError.operationInProgress }
         guard !providerBundleIdentifier.isEmpty else { throw TunnelError.invalidConfiguration }
         busy = true
@@ -70,6 +71,11 @@ public final class CellUseTunnelController {
                 return
             }
         }
+        // Only ask after our own connected profile and verified reuse were ruled out.
+        // A compatible tunnel that stopped reflecting packets still needs consent.
+        let approval = try await VPNRoutePolicy.authorize(ExistingLocalRoute.activeTunnels(), confirm: confirmSwitch)
+        try checkCancellation()
+        guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         let tunnel = NETunnelProviderProtocol()
         tunnel.providerBundleIdentifier = providerBundleIdentifier
         tunnel.serverAddress = configuration.deviceAddress
@@ -84,6 +90,8 @@ public final class CellUseTunnelController {
         // Reload the saved configuration before requesting its connection.
         try await manager.loadFromPreferences()
         try checkCancellation()
+        // iOS can spend an arbitrary time in the profile permission dialog.
+        guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         try manager.connection.startVPNTunnel()
         do {
             try await waitUntilConnected(manager)
@@ -109,7 +117,10 @@ public final class CellUseTunnelController {
         else { return false }
         switch manager.connection.status {
         case .connected: return true
-        case .disconnected: try manager.connection.startVPNTunnel()
+        case .disconnected:
+            // Automatic recovery has no current user decision.
+            guard try ExistingLocalRoute.activeTunnels().isEmpty else { return false }
+            try manager.connection.startVPNTunnel()
         case .connecting, .reasserting: break
         default: return false
         }

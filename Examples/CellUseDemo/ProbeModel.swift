@@ -42,9 +42,9 @@ final class ProbeModel {
     private(set) var checkingVPN = false
     @ObservationIgnored private var connectivityCheck: Task<Void,Never>?
 
-    func connectLocalVPN() async throws {
+    func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws {
         if localConnection.status == .connected {
-            try await localConnection.connect(displayName:"SkyPhone")
+            try await localConnection.connect(displayName:"SkyPhone", confirmSwitch:confirmSwitch)
             return
         }
         clearVPNWarning()
@@ -55,7 +55,7 @@ final class ProbeModel {
             return localConnection.status == .connected ? .unknown : result
         }
         defer { baseline.cancel() }
-        try await localConnection.connect(displayName:"SkyPhone")
+        try await localConnection.connect(displayName:"SkyPhone", confirmSwitch:confirmSwitch)
         try Task.checkCancellation()
         baseline.cancel()
         guard await baseline.value == .reachable else { return }
