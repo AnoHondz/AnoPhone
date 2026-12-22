@@ -17,7 +17,7 @@
 +    let mut keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
          universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
      tokio::time::sleep(Duration::from_millis(300)).await;
-     let mut screen = open_screenshot_service(readiness, adapter, handshake).await?;
+     let mut screen = None;
 @@ -285,8 +287,53 @@
      let mut cleanup = InputCleanupState::default();
      let mut reopen_geometry = None;
