@@ -47,6 +47,7 @@ struct Work {
 SWIFT
 source=Examples/CellUseDemo/ProbeModel.swift
 sed -n -e '/^    func cancelPairing()/,/^    }$/p' \
+       -e '/^    func interruptWaitingForUnlock()/,/^    }$/p' \
        -e '/^    private func interruptPairing(/,/^    private func recordLifecycle(/ { /private func recordLifecycle/!p; }' \
        -e '/^    private func endBackgroundLease()/,/^    }$/p' "$source" >> "$tmp/Lease.swift"
 cat >> "$tmp/Lease.swift" <<'SWIFT'
@@ -54,6 +55,20 @@ cat >> "$tmp/Lease.swift" <<'SWIFT'
 @main struct Tests {
     @MainActor static func main() async {
         let app = UIApplication.shared
+        let locked = Model()
+        _ = locked.pairingAttempt?.advance(to:.awaitingApproval)
+        locked.interruptWaitingForUnlock()
+        precondition(locked.pairingAttempt?.failure == .deviceLocked && locked.pairingTask?.isCancelled == true)
+        await locked.cancelPairing()
+        precondition(locked.pairingAttempt?.failure == .deviceLocked)
+        let approving = Model()
+        _ = approving.pairingAttempt?.advance(to:.awaitingApproval)
+        _ = approving.pairingAttempt?.advance(to:.peerConnected)
+        approving.interruptWaitingForUnlock()
+        precondition(approving.pairingAttempt?.failure == nil && approving.pairingTask?.isCancelled == false)
+        _ = approving.pairingAttempt?.advance(to:.saving)
+        approving.interruptWaitingForUnlock()
+        precondition(approving.pairingAttempt?.failure == nil && approving.pairingTask?.isCancelled == false)
         let denied = Model()
         app.allow = false
         denied.begin(true)

@@ -75,7 +75,7 @@ struct PhoneSetup: View {
 
     private func recordHandoff(_ phase: ScenePhase) {
         if phase == .background {
-            if let event = handoff.leave(waitingForPeer: waitingForPeer) {
+            if let event = handoff.leave(waitingForPeer: waitingForPeer, starting: stage == .pairing && (!model.pairing || !model.advertising)) {
                 journey.record(.handoff(event))
             }
             journey.record(.background)
@@ -114,7 +114,7 @@ struct PhoneSetup: View {
         case .pairing:
             model.pairingAttempt?.phase == .saving ? "Saving pairing" :
                 (model.advertising ? "Approve in Settings" : "Starting pairing")
-        case .expired: "Pairing timed out"
+        case .expired: model.pairingAttempt?.failure == .deviceLocked ? "Your device locked" : "Pairing timed out"
         case .choose: "Which iPhone is this?"
         case .finding: preparingImage ? "Preparing your iPhone" : "Checking your iPhone"
         case .ready: "You’re all set"
@@ -135,7 +135,7 @@ struct PhoneSetup: View {
         case .pairing:
             if model.pairingAttempt?.phase == .saving { return "Finishing the connection. Keep this iPhone unlocked." }
             return !model.advertising ? "Wait until SkyPhone is visible in Settings." : nil
-        case .expired: return "Try again with Wi-Fi on and your device unlocked."
+        case .expired: return "Keep this \(deviceName) unlocked. Tap Retry pairing, then return to Settings → Privacy & Security → Developer Mode."
         case .choose: return "Choose only the iPhone you’re holding."
         case .finding:
             if let phoneCheck { return phoneCheck.rawValue + "… Keep SkyPhone open and your iPhone unlocked." }
@@ -258,7 +258,7 @@ struct PhoneSetup: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             LocalPairing.allow(false)
-            if waitingForPeer { Task { await model.cancelPairing() } }
+            if waitingForPeer { model.interruptWaitingForUnlock() }
         }
         .onChange(of: phase) { _, phase in
             recordHandoff(phase)
@@ -370,7 +370,7 @@ struct PhoneSetup: View {
         case .pair:
             Text("You’ll approve SkyPhone in Developer Mode on this \(deviceName).")
                 .multilineTextAlignment(.center)
-            primary("Start pairing") { pair() }
+            primary("Start pairing") { retryWaitingPairing() }
         case .pairing:
             if model.advertising && (waitingForPeer || model.pairingAttempt?.phase == .peerConnected) {
                 VStack(alignment:.leading,spacing:14) {
@@ -384,24 +384,15 @@ struct PhoneSetup: View {
                     Text("Finishing pairing…").font(.subheadline)
                 } else if waitingForPeer {
                     if handoff.offerHelp {
-                        Text("Can’t find \(model.pairingHostName)? Reopen Developer Mode and check again.")
+                        Text("Still waiting for approval. If the pairing option is missing, restart pairing here.")
                             .font(.subheadline).foregroundStyle(.secondary)
+                        Button("Restart pairing", action: restartWaitingPairing)
+                            .buttonStyle(.bordered).controlSize(.large)
                     }
                     Menu {
                         Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
-                        Button("Restart pairing") {
-                            Task { @MainActor in
-                                // Recheck at cancellation time. Saving may have started since the tap.
-                                guard waitingForPeer, !model.pairedNow else { return }
-                                journey.record(.recovery(.restartPairing))
-                                model.pairingFailed(.cancelled, cancellationSource: .restart)
-                                work?.cancel()
-                                stage = .starting
-                                // Let the old host release its listener before advertising again.
-                                await model.cancelPairing()
-                                guard stage == .starting, !Task.isCancelled else { return }
-                                pair()
-                            }
+                        if !handoff.offerHelp {
+                            Button("Restart pairing", action: restartWaitingPairing)
                         }
                     } label: {
                         Label("Pairing help",systemImage:"questionmark.circle")
@@ -497,8 +488,7 @@ struct PhoneSetup: View {
 
     private func retryDiscovery(_ source: SetupJourney.Recovery) {
         if stage == .pairing {
-            guard model.pairing, !model.pairedNow, model.advertising,
-                  model.pairingAttempt?.canRetryDeveloperMode == true else { return }
+            guard waitingForPeer, !model.pairedNow else { return }
             // A fresh pairing host owns a different challenge. Do not count
             // deliberate Developer Mode recovery as abandoning setup.
             model.pairingFailed(.developerModeRetry)
@@ -551,7 +541,7 @@ struct PhoneSetup: View {
             primary("Retry pairing") {
                 guard stage == .expired, !model.pairedNow else { return }
                 journey.record(.recovery(.pairingRetryRequested))
-                pair()
+                retryWaitingPairing()
             }
         case .ready:
             if offerNotifications, let continueToNotifications {
@@ -825,7 +815,33 @@ struct PhoneSetup: View {
         }
     }
 
+    private func restartWaitingPairing() {
+        // Claim this attempt before yielding. A stale tap must never cancel a
+        // peer approval or Keychain write that arrived after the button appeared.
+        guard phase == .active, waitingForPeer, !model.pairedNow else { return }
+        journey.record(.recovery(.restartPairing))
+        model.pairingFailed(.cancelled, cancellationSource: .restart)
+        work?.cancel()
+        stage = .preparingPairing
+        work = Task {
+            await model.cancelPairing()
+            guard !Task.isCancelled, stage == .preparingPairing, !model.pairedNow else { return }
+            guard phase == .active else { stage = .pair; return }
+            retryWaitingPairing()
+        }
+    }
+
+    private func retryWaitingPairing() {
+        // Reuse a live route. A disconnected route needs the normal consent check.
+        if simulatedVPN || model.localConnection.status == .connected {
+            pair()
+        } else {
+            begin(forcePair: true, refreshed: true)
+        }
+    }
+
     private func pair() {
+        guard stage != .pairing else { return }
         handoff = SetupJourney.Handoff()
         journey.record(.step(.pairing))
         stage = .pairing
@@ -872,6 +888,9 @@ struct PhoneSetup: View {
                     return
                 }
                 switch model.pairingAttempt?.failure {
+                case .deviceLocked:
+                    journey.record(.blocked(.deviceLocked))
+                    stage = .expired
                 case .backgroundDenied, .backgroundExpired:
                     let denied = model.pairingAttempt?.failure == .backgroundDenied
                     journey.record(.blocked(denied ? .backgroundDenied : .backgroundExpired))
