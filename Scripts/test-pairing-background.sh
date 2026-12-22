@@ -46,7 +46,8 @@ final class BGContinuedProcessingTaskRequest {
 @main struct LifecycleCheck {
     @MainActor static func main() async throws {
         let scheduler = BGTaskScheduler.shared
-        let work = PairingBackgroundWork()
+        // An hour keeps the heartbeat out of the scheduler checks.
+        let work = PairingBackgroundWork(heartbeat: .seconds(3600))
         var grants=0, expirations=0
         var outcomes: [String] = []
         let journey = SetupJourney { signal,_,_,_ in
@@ -111,12 +112,12 @@ final class BGContinuedProcessingTaskRequest {
         precondition(scheduler.callbacks.count == registrations)
         let active=BGContinuedProcessingTask()
         scheduler.callbacks.last!(active)
-        precondition(work.running && active.progress.completedUnitCount == 2 && grants == 1)
+        precondition(work.running && active.progress.completedUnitCount == 120 && grants == 1)
         let lateExpiration=active.expirationHandler!
         work.update(.peerConnected)
         work.update(.saving)
         work.update(.saved)
-        precondition(active.progress.completedUnitCount == 5)
+        precondition(active.progress.completedUnitCount == 300 && active.progress.totalUnitCount == 300)
         work.finish(success:true)
         work.finish(success:false)
         precondition(active.completions == [true] && !work.running)
@@ -139,6 +140,24 @@ final class BGContinuedProcessingTaskRequest {
         work.prepareForSettings()
         precondition(scheduler.callbacks.count == count+1)
         work.finish(success:false)
+        // Waiting for the code must keep moving without reaching the next phase.
+        UIApplication.shared.applicationState = .inactive
+        let waiting = PairingBackgroundWork(heartbeat: .milliseconds(1))
+        waiting.start(journey:nil, granted:{}, expired:{})
+        waiting.update(.codeShown)
+        waiting.prepareForSettings()
+        let slow = BGContinuedProcessingTask()
+        scheduler.callbacks.last!(slow)
+        precondition(slow.progress.completedUnitCount == 120)
+        for _ in 0..<2000 where slow.progress.completedUnitCount < 179 { try await Task.sleep(for: .milliseconds(1)) }
+        try await Task.sleep(for: .milliseconds(20))
+        precondition(slow.progress.completedUnitCount == 179)
+        waiting.update(.peerConnected)
+        precondition(slow.progress.completedUnitCount >= 180)
+        waiting.finish(success:true)
+        let stopped = slow.progress.completedUnitCount
+        try await Task.sleep(for: .milliseconds(20))
+        precondition(slow.progress.completedUnitCount == stopped && slow.completions == [true])
         print("Pairing scheduler fallback, stale callbacks, progress and cleanup passed")
     }
 }
