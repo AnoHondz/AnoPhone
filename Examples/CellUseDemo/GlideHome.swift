@@ -31,6 +31,7 @@ struct GlideHome: View {
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
+    @State private var anoCenter = false
     @State private var showNotifications = false
     @State private var returnedFromSession = false
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
@@ -113,7 +114,7 @@ struct GlideHome: View {
         if account.availability == .unavailable { return "Skydive unavailable" }
         if account.needsAccessDecision { return "Couldn’t verify access" }
         if showVPNWarning { return "Check your connection" }
-        return canStart ? "Ready to dive?" : "Connect this iPhone"
+        return canStart ? "Ready, Ano?" : "Connect this iPhone"
     }
     private var subtitle: String {
         if reconnect != nil { return "Keep your iPhone upright while SkyPhone connects." }
@@ -165,7 +166,7 @@ struct GlideHome: View {
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
-              !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
+              !share, !anoCenter, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         if settings {
@@ -291,7 +292,7 @@ struct GlideHome: View {
             let compact = geo.size.height < 690 || textSize >= .xxLarge
             let replySpacing = compact ? 20.0 : min(56,geo.size.height * 0.07)
             let content = VStack(spacing:0) {
-                HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("SkyPhone") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
+                HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("AnoPhone") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
                     .overlay(alignment:.topLeading) {
                         if account.signedIn {
@@ -483,6 +484,11 @@ struct GlideHome: View {
                     Button("Sign in with a code instead") { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = true; authorize = true }
                         .font(.subheadline).padding(.top,16)
                 }
+                if !live.active && !account.busy && reconnect == nil {
+                    Button { anoCenter = true } label: {
+                        Label("My command center", systemImage: "square.grid.2x2").font(.subheadline.weight(.semibold))
+                    }.buttonStyle(.bordered).frame(minHeight:44).padding(.top,10)
+                }
                 if live.streaming {
                     Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
@@ -496,7 +502,7 @@ struct GlideHome: View {
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
-            if account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
+            if account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || compact {
                 ScrollView { content.frame(minHeight:geo.size.height) }
                     .scrollBounceBehavior(.basedOnSize)
             } else {
@@ -536,6 +542,7 @@ struct GlideHome: View {
                 live.clearSessionMessage()
             }
         }
+        .sheet(isPresented:$anoCenter) { AnoCommandCenter() }
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
         .sheet(item:$expandedReply) { reply in
             NavigationStack {

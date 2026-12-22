@@ -1,4 +1,4 @@
 // Copy to Local.xcconfig on the Mac. This file is gitignored.
-PROBE_BUNDLE_ID = com.example.celluse
+PROBE_BUNDLE_ID = com.anowebstudio.anophone
 PROBE_TEAM =
 SKYPHONE_REVIEW_CODE =

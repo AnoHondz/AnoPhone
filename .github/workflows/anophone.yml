@@ -1,0 +1,42 @@
+name: Build and test AnoPhone
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: anophone-build
+  cancel-in-progress: false
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check personal Swift logic
+        run: |
+          swiftc Examples/CellUseDemo/AnoRoutine.swift Tests/AnoPhone/AnoRoutineTests.swift -o "$RUNNER_TEMP/ano-routine-tests"
+          "$RUNNER_TEMP/ano-routine-tests"
+          swiftc -frontend -parse Examples/CellUseDemo/AnoCommandCenter.swift Examples/CellUseDemo/GlideHome.swift
+      - name: Prepare native build tools
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Compile unsigned iPhone build and run upstream tests
+        run: bash Scripts/build-macos.sh
+      - name: Hash unsigned artifact
+        if: success()
+        run: shasum -a 256 .build/cell-use-demo-unsigned.ipa > .build/AnoPhone-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: AnoPhone-unsigned-development-build
+          path: |
+            .build/cell-use-demo-unsigned.ipa
+            .build/AnoPhone-SHA256SUMS
+          retention-days: 3
+          include-hidden-files: true
+          if-no-files-found: error

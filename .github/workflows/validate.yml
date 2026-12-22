@@ -1,21 +1,6 @@
 name: Validate cell-use
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - Runtime/**
-      - Examples/**
-      - Sources/**
-      - Tests/**
-      - Package.swift
-      - Scripts/**
-      - Config/**
-      - project.yml
-      - dependencies.json
-      - Patches/**
-      - .github/workflows/validate.yml
-  pull_request:
 permissions:
   contents: read
 jobs:
