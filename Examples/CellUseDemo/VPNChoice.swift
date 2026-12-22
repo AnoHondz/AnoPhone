@@ -195,14 +195,17 @@ struct VPNConflictScreen: View {
 
 struct VPNRecoveryActions: View {
     let model: ProbeModel
+    var showCheckAgain = true
     let disconnect: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Button { model.checkVPNReachability() } label: {
-                Label(model.checkingVPN ? "Checking…" : "Check again", systemImage:"arrow.clockwise")
-                    .frame(minHeight:44)
-            }.disabled(model.checkingVPN)
+            if showCheckAgain {
+                Button { model.checkVPNReachability() } label: {
+                    Label(model.checkingVPN ? "Checking…" : "Check again", systemImage:"arrow.clockwise")
+                        .frame(minHeight:44)
+                }.disabled(model.checkingVPN)
+            }
             Button("Disconnect SkyPhone VPN", role:.destructive) {
                 guard !model.localConnection.usingExistingRoute else {
                     model.clearVPNWarning()

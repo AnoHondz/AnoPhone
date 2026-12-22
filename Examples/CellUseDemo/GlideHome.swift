@@ -327,6 +327,8 @@ struct GlideHome: View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
             let replySpacing = compact ? 20.0 : min(56,geo.size.height * 0.07)
+            let prioritizeVPNCheck = showVPNWarning && account.signedIn && model.possibleVPNConflict
+            let primaryTitle = prioritizeVPNCheck ? (model.checkingVPN ? "Checking…" : "Check again") : actionTitle
             let content = VStack(spacing:0) {
                 HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("SkyPhone") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
@@ -457,7 +459,7 @@ struct GlideHome: View {
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
                     else if showVPNWarning {
-                        VPNRecoveryActions(model:model) {
+                        VPNRecoveryActions(model:model, showCheckAgain: !prioritizeVPNCheck) {
                             model.clearVPNWarning()
                             model.localConnection.disconnect()
                             Task { await model.stop() }
@@ -476,19 +478,20 @@ struct GlideHome: View {
                     sessionControls
                 } else {
                     Button {
-                        if let reconnect { SkyPhoneAnalytics.gate(.blocked, reason:.restoreCancelled); reconnect.cancel() }
+                        if prioritizeVPNCheck { model.checkVPNReachability() }
+                        else if let reconnect { SkyPhoneAnalytics.gate(.blocked, reason:.restoreCancelled); reconnect.cancel() }
                         else if account.busy { login?.cancel() }
                         else { beginSharing(fromShortcut:false) }
                     } label: {
                         HStack(spacing:10) {
-                            if account.skydiveAccessDenied {
+                            if prioritizeVPNCheck || account.skydiveAccessDenied {
                                 Image(systemName:"arrow.clockwise").font(.title3.weight(.semibold))
                             } else if account.availability == .unavailable {
                                 Image(systemName:"person.crop.circle").font(.title3.weight(.semibold))
                             } else if reconnect == nil && !account.busy && !account.needsAccessDecision && account.signedIn && canStart {
                                 Image(systemName:"waveform").font(.title3.weight(.semibold))
                             }
-                            Text(actionTitle).font(.headline)
+                            Text(primaryTitle).font(.headline)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal,20).padding(.vertical,15)
@@ -501,8 +504,11 @@ struct GlideHome: View {
                         }
                         .contentShape(Capsule())
                     }.buttonStyle(.plain).frame(maxWidth:380)
-                    .disabled(account.checkingAccess || needsInitialCheck)
-                    if account.skydiveAccessDenied && !account.checkingAccess && !account.busy {
+                    .disabled(account.checkingAccess || needsInitialCheck || (prioritizeVPNCheck && model.checkingVPN))
+                    if prioritizeVPNCheck {
+                        Button("Try anyway") { beginSharing(fromShortcut:false) }
+                            .frame(minHeight:44)
+                    } else if account.skydiveAccessDenied && !account.checkingAccess && !account.busy {
                         Button("Switch ChatGPT account") {
                             SkyPhoneAnalytics.gate(.blocked, reason:.accessDenied)
                             confirmAccountSwitch = true
