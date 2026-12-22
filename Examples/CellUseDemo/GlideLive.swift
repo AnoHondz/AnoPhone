@@ -230,6 +230,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var channel: RTCDataChannel?
     private var events: Events?
     private var cursor = GlideCursor(width:720,height:1560)
+    @ObservationIgnored private var replies: CommandReplies?
+    private var callRecovery = CallRecovery()
     private var receipts: [String:[String:Any]] = [:]
     @ObservationIgnored let diagnostics = GlideDiagnostics()
     @ObservationIgnored private let frameGate = SignalGate()
@@ -525,6 +527,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         heartbeat?.cancel(); heartbeat = nil
         feedbackPump?.cancel(); feedbackPump = nil
         run?.cancel(); pump?.cancel(); run = nil; pump = nil
+        replies?.cancel()
+        replies = nil
         events?.finish(); events = nil
         channel?.delegate = nil; channel?.close(); channel = nil
         peer?.close(); peer = nil; device = nil
@@ -666,6 +670,19 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         activity.setBackgrounded(leftApp)
         activity.start()
         model.clearVPNWarning()
+        callRecovery = CallRecovery()
+        replies = CommandReplies(send: { [weak self] results in
+            guard let self, self.active else { return false }
+            let id = UUID().uuidString
+            let reply: [String:Any] = ["type":"computer.command.results", "event_id":id,
+                                       "results":results, "held_modifiers":[String]()]
+            guard let bytes = try? JSONSerialization.data(withJSONObject:reply),
+                  self.channel?.sendData(RTCDataBuffer(data:bytes,isBinary:false)) == true else { return false }
+            self.diagnostics.sentReply(id:id,at:ProcessInfo.processInfo.systemUptime)
+            return true
+        }, failed: { [weak self] in
+            self?.stop("Could not acknowledge command.", .replyFailed)
+        })
         diagnostics.connected()
         connected = true
         SkyPhoneAnalytics.trackSessionMilestone(.sessionConnected,elapsed:ProcessInfo.processInfo.systemUptime-origin,trace:trace)
@@ -759,9 +776,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     let started = ProcessInfo.processInfo.systemUptime
                     let before = transition
                     // Always submit the first new frame after input, during a drag,
-                    // or after one second of an unchanged screen.
+                    // or refresh a still screen after 250 ms of recent activity.
                     let compare = feedback.pending == nil && !touching && frameTime > max(lastAction,shareAfter)
-                        && stamp.timeIntervalSince(frameTime) < 1
+                        && stamp.timeIntervalSince(frameTime) < (stamp.timeIntervalSince(lastAction) < 2 ? 0.25 : 1)
                     let pending = feedback.pending
                     let result = await renderer.prepare(f.image,time:stamp,compareWith:compare ? frameTime : nil,
                                                         tapTarget:feedback.target,reference:frameTime)
@@ -825,7 +842,6 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             if !checking, arrival >= acceptingNotesSince { display(progress,arrival:arrival) }
         case .inkBatch(let commands):
             diagnostics.batch()
-            var results = [[String:Any]]()
             var batchReply: SessionNote?
             func flushReply() {
                 guard let reply = batchReply else { return }
@@ -837,7 +853,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             defer { flushReply() }
             let allowed = streaming && arrival >= acceptingNotesSince
             for (index,cmd) in commands.enumerated() {
-                if let result = receipts[cmd.id] { results.append(result); continue }
+                if let result = receipts[cmd.id] { replies?.append(result); continue }
                 let began = ProcessInfo.processInfo.systemUptime
                 let handled = allowed && (cmd.note != nil || cmd.isClear)
                 if handled {
@@ -864,24 +880,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     "timestamp":Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)]
                 if !handled { result["code"] = "execution_failed" }
                 receipts[cmd.id] = result
-                results.append(result)
+                replies?.append(result)
             }
             flushReply()
-            if !results.isEmpty {
-                do {
-                    let replyID = UUID().uuidString
-                    let reply: [String:Any] = ["type":"computer.command.results","event_id":replyID,"results":results,"held_modifiers":[String]()]
-                    let buffer = RTCDataBuffer(data:try JSONSerialization.data(withJSONObject:reply),isBinary:false)
-                    let sent = ProcessInfo.processInfo.systemUptime
-                    guard channel?.sendData(buffer) == true else {
-                        stop("Could not acknowledge command.", .replyFailed)
-                        return
-                    }
-                    diagnostics.sentReply(id:replyID,at:sent)
-                } catch {
-                    stop("Could not acknowledge command.", .replyFailed)
-                }
-            }
         }
     }
 
@@ -915,15 +916,30 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             checking = false; return
         case "error":
             diagnostics.serviceError(event,arrival:arrival)
+            if callRecovery.recover(event, checkingSafety: checking) {
+                // Keep receipts. An error is never permission to replay an action.
+                launcher.cancelLaunch()
+                cancelContact()
+                transition = UUID()
+                cursor = GlideCursor(width:cursor.width,height:cursor.height)
+                clearObservation()
+                frameTime = .distantPast
+                if streaming { shareAfter = Date() }
+                frameGate.signal()
+                return
+            }
             failure = .serviceError
             throw GlideError("The service returned an error. Check the last action before starting again.")
+        case "session.created":
+            callRecovery.accepted = true; return
         case "session.closed":
             failure = .serviceEnded
             throw GlideError("SkyPhone ended the session.")
-        case "computer.commands": diagnostics.batch()
+        case "computer.commands":
+            callRecovery.accepted = true
+            diagnostics.batch()
         default: return
         }
-        var results = [[String:Any]]()
         let updates = (event["updates"] as? [[String:Any]] ?? []).filter { $0["op"] as? String == "ready" }
         var batchReply: SessionNote?
         func flushReply() {
@@ -938,7 +954,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             try Task.checkCancellation()
             guard let id = item["command_id"] as? String, !id.isEmpty,
                   let body = item["command"] as? [String:Any] else { throw GlideError("Invalid command.") }
-            if let result = receipts[id] { results.append(result); continue }
+            if let result = receipts[id] { replies?.append(result); continue }
             let kind = body["type"] as? String
             if kind != "computer.ink" { flushReply() }
             let began = ProcessInfo.processInfo.systemUptime
@@ -973,7 +989,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     "timestamp":Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)]
                 if !handled { result["code"] = "execution_failed" }
                 receipts[id] = result
-                results.append(result)
+                replies?.append(result)
                 continue
             }
             if kind == "computer.confirm" {
@@ -1144,19 +1160,29 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     // Keep partial gestures and text out of the next actionable view.
                     actionInFlight = true
                     defer { actionInFlight = false }
-                    try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:{
+                    let contextIsValid = { @MainActor in
                         self.transition == current && self.streaming && self.leftApp && model.backgrounded && model.inputReady &&
                         // Publication is frozen until delivery completes. Validate the
                         // latest capture, including orientation and input revision.
                         model.session?.id == device.id && model.latestFrame.map(self.valid) == true
-                    },send:{ event in
-                        let command = try geometry.command(for:event)
-                        if case .character = event {
-                            try await KeyRelease.send { try await device.command(command) }
-                        } else {
-                            try await device.command(command)
+                     }
+                    if case let .typeText(text) = action, LiveText.needsPaste(text) {
+                        guard contextIsValid() else { throw GlideError("Screen changed.") }
+                        try await PairedLauncher.stageText(text)
+                        guard contextIsValid() else { throw GlideError("Screen changed.") }
+                        try await KeyRelease.send {
+                            try await device.command(.keyTap(.character("v"), modifiers: [.command]))
                         }
-                    })
+                    } else {
+                        try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:contextIsValid,send:{ event in
+                            let command = try geometry.command(for:event)
+                            if case .character = event {
+                                try await KeyRelease.send { try await device.command(command) }
+                            } else {
+                                try await device.command(command)
+                            }
+                        })
+                    }
                     try Task.checkCancellation()
                     inputs += 1; lastAction = Date()
                 }
@@ -1217,6 +1243,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     if tapped { diagnostics.tapFrame(delay:screenDelay) }
                     else { diagnostics.navigationFrame(delay:screenDelay) }
                 }
+                if outcome == .accepted { callRecovery.actionSucceeded() }
                 if outcome == .accepted && !recordedFirstPhoneAction {
                     recordedFirstPhoneAction = true
                     SkyPhoneAnalytics.trackSessionMilestone(.firstPhoneAction,elapsed:ProcessInfo.processInfo.systemUptime-origin)
@@ -1252,17 +1279,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 receipt["code"] = "execution_failed"
             }
             receipt["timestamp"] = Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)
-            receipts[id] = receipt; results.append(receipt)
-        }
-        if !results.isEmpty {
-            failure = .replyFailed
-            let replyID = UUID().uuidString
-            let reply: [String:Any] = ["type":"computer.command.results","event_id":replyID,"results":results,"held_modifiers":[String]()]
-            let buffer = RTCDataBuffer(data:try JSONSerialization.data(withJSONObject:reply),isBinary:false)
-            let sent = ProcessInfo.processInfo.systemUptime
-            guard channel?.sendData(buffer) == true else { throw GlideError("Could not acknowledge command.") }
-            diagnostics.sentReply(id:replyID,at:sent)
-
+            receipts[id] = receipt; replies?.append(receipt)
         }
     }
 }

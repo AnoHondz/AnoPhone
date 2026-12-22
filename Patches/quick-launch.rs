@@ -32,6 +32,7 @@ mod quick_launch {
     enum Target {
         Fixed(&'static str),
         DisplayName(String),
+        Paste(String),
     }
     static SLOT: Mutex<(bool, u64, Option<Request>)> = Mutex::new((false, 0, None));
 
@@ -109,6 +110,16 @@ mod quick_launch {
         enqueue(Target::DisplayName(key))
     }
 
+    /// # Safety
+    /// The caller provides length readable UTF-8 bytes for this call only.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn skyphone_stage_text(bytes: *const u8, length: usize) -> u64 {
+        if bytes.is_null() || !(1..=4096).contains(&length) { return 0; }
+        let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, length) }) else { return 0 };
+        if text.chars().any(char::is_control) { return 0; }
+        enqueue(Target::Paste(text.to_owned()))
+    }
+
     fn enqueue(target: Target) -> u64 {
         let Ok(mut slot) = SLOT.lock() else { return 0 };
         if !slot.0 || slot.2.is_some() { return 0; }
@@ -165,6 +176,10 @@ mod quick_launch {
         }
         let Some(owner) = Owner::register() else { return std::future::pending().await };
         let mut client = None;
+        // Cache only visible names on this connection. Preserve ambiguity and
+        // never extend the lifetime on a hit. Suspension drops the worker.
+        let mut names = std::collections::HashMap::<String, Option<String>>::new();
+        let mut refreshed = None::<tokio::time::Instant>;
         loop {
             // Prewarm when first polled. Never replay a possibly delivered
             // command. Discard an interrupted XPC stream before the next use.
@@ -174,26 +189,38 @@ mod quick_launch {
             }
             WAKE.notified().await;
             let Some((id, target)) = owner.next() else { continue };
+            if let Target::Paste(text) = &target {
+                let staged = timeout(Duration::from_millis(1500),
+                    super::stage_text(&mut adapter, &mut handshake, id, text)).await;
+                finish(id, if matches!(staged, Ok(Ok(()))) { 1 } else { -2 });
+                continue;
+            }
             let Some(active) = client.as_mut() else {
                 finish(id, -2);
                 continue;
             };
             let status = timeout(Duration::from_millis(2500), async {
-                let apps;
+
                 let bundle = match &target {
+                    Target::Paste(_) => unreachable!(),
                     Target::Fixed(bundle) => *bundle,
                     Target::DisplayName(name) => {
-                        let Ok(installed) = active.list_apps(false, true, false, false, true).await else {
-                            return -2;
-                        };
-                        apps = installed;
-                        let mut matches = apps.iter().filter(|app| {
-                            !app.is_hidden && !app.is_internal && !app.is_app_clip
-                                && display_key(&app.name) == *name
-                        });
-                        let Some(app) = matches.next() else { return -5 };
-                        if matches.next().is_some() { return -5; }
-                        &app.bundle_identifier
+                        if !refreshed.is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                            || !names.contains_key(name) {
+                            let Ok(installed) = active.list_apps(false, true, false, false, true).await else {
+                                return -2;
+                            };
+                            names.clear();
+                            for app in installed {
+                                if app.is_hidden || app.is_internal || app.is_app_clip { continue; }
+                                names.entry(display_key(&app.name))
+                                    .and_modify(|entry| *entry = None)
+                                    .or_insert(Some(app.bundle_identifier));
+                            }
+                            refreshed = Some(tokio::time::Instant::now());
+                        }
+                        let Some(Some(bundle)) = names.get(name) else { return -5 };
+                        bundle.as_str()
                     }
                 };
                 // The request may have expired or been cancelled during lookup.
@@ -203,7 +230,11 @@ mod quick_launch {
                     Err(_) => -3,
                 }
             }).await.unwrap_or(-4);
-            if matches!(status, -2 | -3 | -4) { client = None; }
+            if matches!(status, -2 | -3 | -4) {
+                client = None;
+                names.clear();
+                refreshed = None;
+            }
             finish(id, status);
         }
     }

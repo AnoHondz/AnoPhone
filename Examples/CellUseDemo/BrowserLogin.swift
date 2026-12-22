@@ -2,6 +2,11 @@ import Foundation
 import Network
 import CryptoKit
 
+@MainActor protocol LoginBrowser: AnyObject {
+    func open(_ url: URL, onClose: @escaping @MainActor (Bool) -> Void) -> Bool
+    func close()
+}
+
 // Short-lived loopback redirect for the Codex authorization-code flow.
 // Only accept the response to this request. Never log URLs or request bytes.
 @MainActor final class BrowserLogin {
@@ -29,6 +34,23 @@ import CryptoKit
             "id_token_add_organizations":"true","codex_cli_simplified_flow":"true","originator":"glide"]
             .map { URLQueryItem(name:$0.key,value:$0.value) }
         return url.url!
+    }
+
+    func authorize(client: String, browser: (any LoginBrowser)?,
+                   fallback: @escaping @MainActor (URL) -> Void) async throws -> String {
+        // End the browser before token exchange, including on timeout or cancellation.
+        defer { browser?.close() }
+        return try await wait { [self] in
+            let url = authorizeURL(client: client)
+            guard let browser else { fallback(url); return }
+            let opened = browser.open(url) { [weak self] cancelled in
+                guard let self, !self.finished else { return }
+                if cancelled { self.events.continuation.finish(throwing: CancellationError()) }
+                else { self.events.continuation.finish(throwing: GlideError("Browser sign-in interrupted. Try the code option.")) }
+            }
+            // Never reopen login after an explicit cancellation.
+            if !opened { fallback(url) }
+        }
     }
 
     func wait(onReady:@escaping @MainActor () -> Void) async throws -> String {
