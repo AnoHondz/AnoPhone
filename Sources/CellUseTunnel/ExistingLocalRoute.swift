@@ -3,8 +3,8 @@ import Darwin
 import Foundation
 
 /// Test only the standard virtual peer. Never inspect another provider's profile.
-/// An ordinary default VPN route is insufficient. Require the expected local
-/// tunnel address and a round trip to this process's own ephemeral UDP port.
+/// An ordinary default VPN route is insufficient. Require the OS-selected VPN
+/// and a round trip to this process's own ephemeral port.
 /// This is a routing check only. Native pairing and peer verification still apply.
 enum ExistingLocalRoute {
     // A tunnel is a hint, not proof that a particular VPN is active.
@@ -51,63 +51,156 @@ enum ExistingLocalRoute {
         return indices
     }
 
-    static func interfaceIndex() -> UInt32? {
+    struct Route: Equatable, Sendable {
+        let index: UInt32
+        let address: in_addr_t
+    }
+
+    private static func endpoint(_ address: in_addr_t) -> sockaddr_in {
+        var value = sockaddr_in()
+        value.sin_len = UInt8(size)
+        value.sin_family = sa_family_t(AF_INET)
+        value.sin_addr.s_addr = address
+        return value
+    }
+
+    private static let size = socklen_t(MemoryLayout<sockaddr_in>.size)
+    private static func withAddress(_ address: inout sockaddr_in,
+                                    _ body: (UnsafeMutablePointer<sockaddr>) -> Int32) -> Int32 {
+        withUnsafeMutablePointer(to:&address) { $0.withMemoryRebound(to:sockaddr.self, capacity:1, body) }
+    }
+
+    // UDP connect selects a source address without transmitting. A forced route
+    // would not prove that the unbound phone client uses the same interface.
+    static func current() -> Route? {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var peer = endpoint(inet_addr(TunnelConfiguration.standard.deviceAddress))
+        var local = sockaddr_in()
+        var length = size
+        guard withAddress(&peer, { Darwin.connect(fd,$0,size) }) == 0,
+              withAddress(&local, { getsockname(fd,$0,&length) }) == 0,
+              local.sin_addr.s_addr != peer.sin_addr.s_addr else { return nil }
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let head else { return nil }
         defer { freeifaddrs(head) }
         var cursor: UnsafeMutablePointer<ifaddrs>? = head
+        var match: Route?
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
             let item = entry.pointee
             guard let addr = item.ifa_addr, addr.pointee.sa_family == AF_INET,
-                  item.ifa_flags & UInt32(IFF_UP) != 0,
-                  String(cString:item.ifa_name).hasPrefix("utun") else { continue }
-            let ip = addr.withMemoryRebound(to:sockaddr_in.self, capacity:1) { $0.pointee.sin_addr.s_addr }
-            if ip == inet_addr(TunnelConfiguration.standard.interfaceAddress) {
-                let index = if_nametoindex(item.ifa_name)
-                if index != 0 { return index }
-            }
+                  item.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let ip = addr.withMemoryRebound(to:sockaddr_in.self, capacity:1) { $0.pointee.sin_addr }
+            guard ip.s_addr == local.sin_addr.s_addr else { continue }
+            let index = if_nametoindex(item.ifa_name)
+            guard index != 0, match == nil,
+                  candidate(name:String(cString:item.ifa_name), up:true, address:withUnsafeBytes(of:ip){ Array($0) })
+            else { return nil }
+            match = Route(index:index,address:ip.s_addr)
         }
-        return nil
+        return match
     }
 
-    static func verify() async -> UInt32? {
-        guard let index = interfaceIndex(), !Task.isCancelled else { return nil }
+    static func verify() async -> Route? {
+        guard !Task.isCancelled, let route = current() else { return nil }
+        if await probeUDP(route) {
+            return !Task.isCancelled && current() == route ? route : nil
+        }
+        guard !Task.isCancelled, current() == route,
+              await probeTCP(route, peer:inet_addr(TunnelConfiguration.standard.deviceAddress)),
+              !Task.isCancelled, current() == route else { return nil }
+        return route
+    }
+
+    // TCP-only reflectors need a local listener. Bind to the chosen interface
+    // and address only. Accept no commands or data from the incoming socket.
+    static func probeTCP(_ route: Route, peer: in_addr_t) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        guard listener >= 0 else { return false }
+        defer { close(listener) }
+        let client = socket(AF_INET, SOCK_STREAM, 0)
+        guard client >= 0 else { return false }
+        defer { close(client) }
+        var index = route.index
+        var yes: Int32 = 1
+        for fd in [listener,client] {
+            guard setsockopt(fd,IPPROTO_IP,IP_BOUND_IF,&index,socklen_t(MemoryLayout<UInt32>.size)) == 0,
+                  fcntl(fd,F_SETFL,O_NONBLOCK) == 0 else { return false }
+        }
+        var addr = endpoint(route.address)
+        var length = size
+        guard setsockopt(client,SOL_SOCKET,SO_NOSIGPIPE,&yes,socklen_t(MemoryLayout<Int32>.size)) == 0,
+              withAddress(&addr, { bind(listener,$0,size) }) == 0, listen(listener,1) == 0,
+              withAddress(&addr, { getsockname(listener,$0,&length) }) == 0 else { return false }
+        addr.sin_addr.s_addr = peer
+        guard withAddress(&addr, { Darwin.connect(client,$0,size) }) == 0 || errno == EINPROGRESS else { return false }
+        let nonce = Array(UUID().uuidString.utf8)
+        var accepted: Int32 = -1
+        defer { if accepted >= 0 { close(accepted) } }
+        var sent = false
+        var reply = [UInt8](repeating:0,count:nonce.count)
+        var received = 0
+        for _ in 0..<45 {
+            do { try await Task.sleep(for:.milliseconds(15)) } catch { return false }
+            if accepted < 0 {
+                accepted = withAddress(&addr, { accept(listener,$0,&length) })
+                if accepted < 0 && errno == EAGAIN { continue }
+                guard accepted >= 0, addr.sin_addr.s_addr == peer,
+                      fcntl(accepted,F_SETFL,O_NONBLOCK) == 0 else { return false }
+            }
+            if !sent {
+                let count = nonce.withUnsafeBytes { send(client,$0.baseAddress,$0.count,0) }
+                if count < 0 && errno == EAGAIN { continue }
+                guard count == nonce.count else { return false }
+                sent = true
+            }
+            let n = reply.withUnsafeMutableBytes { recv(accepted,$0.baseAddress!.advanced(by:received),$0.count-received,0) }
+            if n < 0 && errno == EAGAIN { continue }
+            guard n > 0 else { return false }
+            received += n
+            if received == nonce.count { return reply == nonce && !Task.isCancelled }
+        }
+        return false
+    }
+
+    private static func probeUDP(_ route: Route) async -> Bool {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { return false }
         defer { close(fd) }
-        var bound = index
+        var bound = route.index
         let size = socklen_t(MemoryLayout<sockaddr_in>.size)
         guard setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &bound, socklen_t(MemoryLayout.size(ofValue:bound))) == 0,
-              fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return nil }
+              fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return false }
         var endpoint = sockaddr_in()
         endpoint.sin_len = UInt8(size)
         endpoint.sin_family = sa_family_t(AF_INET)
-        endpoint.sin_addr.s_addr = inet_addr(TunnelConfiguration.standard.interfaceAddress)
+        endpoint.sin_addr.s_addr = route.address
         var length = size
         let prepared = withUnsafeMutablePointer(to:&endpoint) { ptr in
             ptr.withMemoryRebound(to:sockaddr.self,capacity:1) {
                 bind(fd,$0,size) == 0 && getsockname(fd,$0,&length) == 0
             }
         }
-        guard prepared, endpoint.sin_port != 0 else { return nil }
+        guard prepared, endpoint.sin_port != 0 else { return false }
         endpoint.sin_addr.s_addr = inet_addr(TunnelConfiguration.standard.deviceAddress)
         let connected = withUnsafePointer(to:&endpoint) { ptr in
             ptr.withMemoryRebound(to:sockaddr.self,capacity:1) { Darwin.connect(fd,$0,size) }
         }
-        guard connected == 0 else { return nil }
+        guard connected == 0 else { return false }
         let nonce = Array(UUID().uuidString.utf8)
-        guard nonce.withUnsafeBytes({ send(fd,$0.baseAddress, $0.count,0) }) == nonce.count else { return nil }
+        guard nonce.withUnsafeBytes({ send(fd,$0.baseAddress, $0.count,0) }) == nonce.count else { return false }
         var reply = [UInt8](repeating:0,count:nonce.count+1)
         for _ in 0..<20 {
-            do { try await Task.sleep(for:.milliseconds(15)) } catch { return nil }
+            do { try await Task.sleep(for:.milliseconds(15)) } catch { return false }
             let count = reply.withUnsafeMutableBytes { recv(fd,$0.baseAddress,$0.count,0) }
             if count < 0 && errno == EAGAIN { continue }
-            guard count == nonce.count, reply.prefix(count).elementsEqual(nonce),
-                  interfaceIndex() == index else { return nil }
-            return index
+            guard count == nonce.count, reply.prefix(count).elementsEqual(nonce) else { return false }
+            return true
         }
-        return nil
+        return false
     }
 }
 #endif

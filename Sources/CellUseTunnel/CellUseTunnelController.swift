@@ -15,10 +15,10 @@ public final class CellUseTunnelController {
         self.providerBundleIdentifier = providerBundleIdentifier
     }
 
-    private var sharedIndex: UInt32?
-    public var usingExistingRoute: Bool { sharedIndex != nil }
+    private var sharedRoute: ExistingLocalRoute.Route?
+    public var usingExistingRoute: Bool { sharedRoute != nil }
     public var status: NEVPNStatus {
-        if let sharedIndex { return ExistingLocalRoute.interfaceIndex() == sharedIndex ? .connected : .disconnected }
+        if let sharedRoute { return ExistingLocalRoute.current() == sharedRoute ? .connected : .disconnected }
         return manager?.connection.status ?? .invalid
     }
 
@@ -33,7 +33,7 @@ public final class CellUseTunnelController {
         cancelled = false
         defer { busy = false }
 
-        sharedIndex = nil
+        sharedRoute = nil
         let saved = try await NETunnelProviderManager.loadAllFromPreferences()
         try checkCancellation()
         let matches = saved.filter {
@@ -67,7 +67,7 @@ public final class CellUseTunnelController {
             let shared = await ExistingLocalRoute.verify()
             try checkCancellation()
             if let shared {
-                sharedIndex = shared
+                sharedRoute = shared
                 return
             }
         }
@@ -105,7 +105,7 @@ public final class CellUseTunnelController {
     /// enable, or rewrite a profile, or reverse an explicit disconnect.
     public func recoverInterruptedStart() async throws -> Bool {
         try checkCancellation()
-        guard sharedIndex == nil, !busy, let manager else { return false }
+        guard sharedRoute == nil, !busy, let manager else { return false }
         busy = true
         defer { busy = false }
         try await manager.loadFromPreferences()
@@ -131,7 +131,7 @@ public final class CellUseTunnelController {
     /// Stops only the profile selected by this controller, including pending startup.
     public func disconnect() {
         cancelled = true
-        if sharedIndex != nil { sharedIndex = nil; return }
+        if sharedRoute != nil { sharedRoute = nil; return }
         manager?.connection.stopVPNTunnel()
     }
 
