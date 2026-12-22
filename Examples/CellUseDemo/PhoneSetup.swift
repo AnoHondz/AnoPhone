@@ -337,7 +337,7 @@ struct PhoneSetup: View {
         case .expired:
             VStack(alignment:.leading,spacing:14) {
                 item("1.circle.fill","Get a new code","Tap the button below and wait for your new six-digit code.")
-                item("2.circle.fill","Return to Settings","Tap “Pair with SkyPhone” again. Use the new code only when asked for a pairing code.")
+                item("2.circle.fill","Return to Settings","Tap “Pair with \(model.pairingHostName)” again. Use the new code only when asked for a pairing code.")
             }.card()
         case .pair, .pairing:
             if let code = model.pairingCode, stage == .pairing {
@@ -354,10 +354,10 @@ struct PhoneSetup: View {
                         Text("Settings connected. Return here when pairing is complete.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else if handoff.offerHelp && waitingForPeer {
-                        Text("Still waiting for Settings. Reopen Developer Mode and tap “Pair with SkyPhone”. If SkyPhone isn’t listed, restart pairing below for a new code.")
+                        Text("Still waiting for Settings. Reopen Developer Mode and tap “Pair with \(model.pairingHostName)”. If that row isn’t listed, restart pairing below for a new code.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else if refreshedCode {
-                        Text("In Settings, select “Pair with SkyPhone” again.")
+                        Text("In Settings, select “Pair with \(model.pairingHostName)” again.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }.card()
@@ -366,7 +366,7 @@ struct PhoneSetup: View {
                 VStack(alignment:.leading,spacing:16) {
                     item("1.circle.fill","Get Settings ready","Open Settings → Privacy & Security → Developer Mode, then come back here.")
                     Divider()
-                    item("2.circle.fill","Start pairing","Remember the six digits. Switch back to Settings and tap “Pair with SkyPhone”.")
+                    item("2.circle.fill","Start pairing","Remember the six digits. Switch back to Settings and tap “Pair with \(model.pairingHostName)”.")
                 }.card()
                 Label {
                     Text("“Enter Passcode” means your usual \(deviceName) unlock passcode.").font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
@@ -377,7 +377,7 @@ struct PhoneSetup: View {
                     .font(.subheadline.weight(.medium)).tint(.secondary).frame(minHeight:44)
             } else if model.pairingCode != nil {
                 VStack(alignment:.leading,spacing:12) {
-                    item("gearshape.fill","Switch to Settings now","In Developer Mode, tap “Pair with SkyPhone”.")
+                    item("gearshape.fill","Switch to Settings now","In Developer Mode, tap “Pair with \(model.pairingHostName)”.")
                     Button("Developer Mode missing?") { retryDiscovery(.pairingModeMissing) }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight:44).padding(.leading,38)
@@ -805,15 +805,15 @@ struct PhoneSetup: View {
                     if model.pairingAttempt?.canRefreshCode == true { stage = .expired; return }
                     fail(model.pairingAttempt?.phase == .starting
                          ? "SkyPhone couldn’t start pairing. Check Wi-Fi and Local Network access, then try again."
-                         : "Pairing timed out. Get a new code, then select SkyPhone again in Developer Mode.",pair:true)
+                         : "Pairing timed out. Get a new code, then select \(model.pairingHostName) again in Developer Mode.",pair:true)
                 case .connectionLost, .secureConnectionFailed:
                     journey.record(.blocked(model.pairingAttempt?.failure == .connectionLost ? .connectionLost : .secureConnectionFailed))
-                    fail("The connection closed before pairing finished. Keep Wi-Fi on and select SkyPhone again with a new code.",pair:true)
+                    fail("The connection closed before pairing finished. Keep Wi-Fi on and select \(model.pairingHostName) again with a new code.",pair:true)
                 case .incorrectCode:
                     journey.record(.blocked(.incorrectCode))
                     fail("That code didn’t match. Select SkyPhone again and enter the new six-digit code.",pair:true)
                 default:
-                    explain("Pairing didn’t finish. Get a new code and select SkyPhone again in Developer Mode.",pair:true)
+                    explain("Pairing didn’t finish. Get a new code and select \(model.pairingHostName) again in Developer Mode.",pair:true)
                 }
                 return
             }
@@ -958,7 +958,7 @@ struct PhoneSetup: View {
         case .developerImageUnavailable,.developerImageIncompatible:
             fail("Your pairing is saved. Reopen Phone control and tap Reconnect to check this iPhone’s developer image.")
         case .needsPairing,.pairingTimedOut,.pairingRejected,.incorrectPairingCode,.corruptPairingRecord,.peerAuthenticationFailed:
-            fail("Start pairing again. Select SkyPhone in Developer Mode and enter the latest code.",pair:true)
+            fail("Start pairing again. Select \(model.pairingHostName) in Developer Mode and enter the latest code.",pair:true)
         case .decoderFailed,.mediaStalled: fail("Hold this iPhone upright, unlock it and try again.")
         default: fail(fallback,settings:settings,pair:pair)
         }

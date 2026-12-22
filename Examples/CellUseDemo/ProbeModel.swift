@@ -81,6 +81,9 @@ final class ProbeModel {
         possibleVPNConflict = false
     }
 
+    // Match the exact Settings row without exposing the phone name, a device
+    // identifier, or any part of the secret. This label is not authentication.
+    let pairingHostName = PairingHostLabel.load()
     private(set) var advertising = false
     private(set) var pairedNow = false
     private(set) var justPairedDevice: DeviceSummary?
@@ -418,7 +421,7 @@ final class ProbeModel {
             let native = RoutedNativeClient.wrap(try NativeSessionClient.deviceHubLive(probeScreenshots: true),
                 route: route, diagnostics: routeRecorder)
             let configuration = try DeviceHubTransportConfiguration(
-                controllerDisplayName: "SkyPhone", controllerModel: "Mac17,7",
+                controllerDisplayName: pairingHostName, controllerModel: "Mac17,7",
                 remoteTargetPolicy: .authenticatedDevices)
             let vault = pairingVault
             let makeClient = {
@@ -541,7 +544,7 @@ final class ProbeModel {
         advertising = false
         pairing = true
         evidence.stage(.pairing, generation: evidence.generation)
-        message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select SkyPhone."
+        message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select \(pairingHostName)."
         let generation = evidence.generation
         if !discoveryOnly {
             pairingWork.start(journey: journey, granted: { [weak self] in
