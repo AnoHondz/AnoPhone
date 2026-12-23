@@ -106,3 +106,64 @@ assert 'PhoneSetup(' in sheet and 'PhoneTapCheck(' not in sheet and 'startSessio
 assert 'onFirstReady' not in setup and 'SetupTapPanel' not in home
 assert 'case .tapCheck: PhoneTapCheck(model: model)' in home
 PY
+
+# Exercise the actual recovery visibility and button action without a device.
+cat > "$tmp/offer.swift" <<'SWIFT'
+final class Home {
+    var canStart = true, signedIn = true, busy = false, checkingAccess = false
+    var needsInitialCheck = false, skydiveAccessDenied = false, needsAccessDecision = false
+    var requiresAccessRecheck = false, showVPNWarning = false, active = false, setup = false
+    var cellularStep: Int?, reconnect: Int?
+    var account: Home { self }
+    var live: Home { self }
+    var problem = "", message = "", restoreFailed = false, localTest = false
+    var action: (() -> Void)?
+    func Button(_ label: String, action: @escaping () -> Void) {
+        precondition(label == "Test phone control")
+        self.action = action
+    }
+SWIFT
+home=Examples/CellUseDemo/GlideHome.swift
+sed -n '/^    private var offerSessionTest: Bool {/,/^    }$/p' "$home" >> "$tmp/offer.swift"
+echo '    func render() { action = nil; if offerSessionTest {' >> "$tmp/offer.swift"
+sed -n '/} else if offerSessionTest {/ { n; p; }' "$home" >> "$tmp/offer.swift"
+cat >> "$tmp/offer.swift" <<'SWIFT'
+    } }
+}
+let home = Home()
+func expectOffer(_ expected: Bool) {
+    home.render()
+    precondition((home.action != nil) == expected && !home.localTest)
+}
+expectOffer(false)
+home.message = "SkyPhone couldn’t read your screen."
+expectOffer(true)
+for key in [\Home.active, \.setup, \.checkingAccess, \.skydiveAccessDenied,
+            \.requiresAccessRecheck, \.needsAccessDecision, \.showVPNWarning] {
+    home[keyPath:key] = true
+    expectOffer(false)
+    home[keyPath:key] = false
+}
+home.reconnect = 1
+expectOffer(false)
+home.reconnect = nil
+home.message = ""
+expectOffer(false)
+home.problem = "Couldn’t reach this iPhone."
+expectOffer(false)
+home.restoreFailed = true
+expectOffer(true)
+home.action?()
+precondition(home.localTest)
+print("Optional session test visibility and explicit presentation passed")
+SWIFT
+swift "$tmp/offer.swift"
+python3 - <<'PY'
+from pathlib import Path
+home = Path("Examples/CellUseDemo/GlideHome.swift").read_text()
+panel = home.split('private struct PhoneTapCheck:',1)[1].split('private func check() async',1)[0]
+assert '@State private var running = false' in panel
+assert panel.count('running = true') == 1
+assert 'Button {' in panel.split('running = true')[0].split('VStack(spacing: 12)')[-1]
+assert 'if running { await check() }' in panel and 'runSelfTap(' not in panel
+PY
