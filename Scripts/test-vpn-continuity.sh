@@ -143,7 +143,7 @@ func expectOffer(_ expected: Bool) {
     home.render()
     precondition((home.action != nil) == expected && !home.localTest)
 }
-precondition(home.title == "Start session" && !home.resume)
+precondition(home.title == "Start sharing" && !home.resume)
 home.returning = false
 precondition(home.title == "Set up phone control")
 home.returning = true
@@ -167,7 +167,7 @@ precondition(PhoneSetupRecovery(issue:.vpnDisconnected) == .vpn)
 precondition(PhoneSetupRecovery(issue:.localNetworkDenied) == nil)
 home.phoneReady = false
 home.recovery = .none
-precondition(home.title == "Start session" && !home.resume)
+precondition(home.title == "Start sharing" && !home.resume)
 expectOffer(false)
 home.message = "SkyPhone couldn’t read your screen."
 expectOffer(true)

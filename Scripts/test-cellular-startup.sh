@@ -66,7 +66,7 @@ cat >> "$tmp/tests.swift" <<'SWIFT'
         await ok.tap(.offline)
         precondition(ok.opens == 1 && ok.starts == 0 && ok.cellularStep == .resume)
         await ok.tap(.offline)
-        precondition(ok.starts == 0 && ok.cellularMessage.contains("Start session"))
+        precondition(ok.starts == 0 && ok.cellularMessage.contains("Start sharing"))
         await ok.tap(.cellular)
         await ok.tap(.cellular)
         precondition(ok.reusable && ok.starts == 1 && ok.cellularStep == nil)
