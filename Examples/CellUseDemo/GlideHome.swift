@@ -64,6 +64,7 @@ struct GlideHome: View {
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
     @State private var setup = false
     @State private var localTest = false
+    @State private var restoreFailed = false
     @State private var finishingSetup = false
     private var choosingLogin: Bool { !account.signedIn && !account.busy }
     private var connectedBeforeSetup: Bool {
@@ -108,6 +109,16 @@ struct GlideHome: View {
         model.chatGPTUnreachable && !account.needsAccessDecision && !account.skydiveAccessDenied &&
         !account.checkingAccess && !needsInitialCheck &&
         !live.active && !account.busy && reconnect == nil && canStart && problem.isEmpty
+    }
+
+    // A normal Stop or hangup clears the session message. Keep access and
+    // VPN recovery focused on their own actions, even after an earlier failure.
+    private var offerSessionTest: Bool {
+        guard canStart, account.signedIn, !account.busy, !account.checkingAccess,
+              !needsInitialCheck, !account.skydiveAccessDenied, !account.needsAccessDecision,
+              !account.requiresAccessRecheck, !showVPNWarning, cellularStep == nil,
+              !live.active, reconnect == nil, !setup else { return false }
+        return problem.isEmpty ? !live.message.isEmpty : restoreFailed
     }
 
     private var accessConfirmation: some View {
@@ -294,6 +305,7 @@ struct GlideHome: View {
             if step == .resume {
                 cellularStep = nil
                 guard model.readyToStream, model.localConnection.status == .connected else {
+                    restoreFailed = true
                     problem = "Phone control was interrupted. Tap Start session to reconnect."
                     if !model.closing { await model.stop() }
                     return
@@ -324,6 +336,8 @@ struct GlideHome: View {
         guard cellularStep == nil else { return }
         guard reconnect == nil, !live.active, account.signedIn, !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         problem = ""
+        restoreFailed = false
+        live.clearSessionMessage()
         reconnect = Task { @MainActor in
             defer { reconnect = nil }
             if checkNotifications && alwaysNotify {
@@ -351,6 +365,7 @@ struct GlideHome: View {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 SkyPhoneAnalytics.gate(.blocked, reason:.restoreFailed)
+                defer { restoreFailed = !problem.isEmpty && !Task.isCancelled }
                 if let issue = error as? DiscoveryIssue {
                     if issue == .verificationFailed,
                        let id = UserDefaults.standard.string(forKey:"glide.lastPhone"),
@@ -646,6 +661,10 @@ struct GlideHome: View {
                     if canStart {
                         Button("Test phone control") { localTest = true }.frame(minHeight:44)
                     }
+                } else if offerSessionTest {
+                    Button("Test phone control") { self.localTest = true }
+                        .frame(minHeight:44)
+                        .accessibilityIdentifier("session.testPhoneControl")
                 } else if connectedBeforeSetup {
                     Button("Use a different account") { confirmAccountSwitch = true }.frame(minHeight:44)
                 }
@@ -662,7 +681,7 @@ struct GlideHome: View {
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
-            if choosingLogin || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
+            if offerSessionTest || choosingLogin || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
                 ScrollView { content.frame(minHeight:geo.size.height) }
                     .scrollBounceBehavior(.basedOnSize)
             } else {
@@ -729,6 +748,7 @@ struct GlideHome: View {
         }
         .onChange(of:account.signedIn) { _, signedIn in
             if !signedIn {
+                restoreFailed = false
                 inbox.presented = false
                 inbox.clear()
                 live.clearSessionMessage()
