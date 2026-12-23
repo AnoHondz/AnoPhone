@@ -41,7 +41,8 @@ struct GlideHome: View {
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
     @State private var setup = false
     @State private var localTest = false
-    @State private var finishingSetup = false
+    @State private var testingSetup = false
+    @State private var startAfterSetup = false
     private var choosingLogin: Bool { !account.signedIn && !account.busy }
     private var connectedBeforeSetup: Bool {
         account.signedIn && !canStart && account.availability == .available && !account.checkingAccess &&
@@ -105,6 +106,7 @@ struct GlideHome: View {
         if live.connected {
             if let issue = live.issue { return issue.title }
             if live.paused { return "Paused" }
+            if live.speech.playing { return "Speaking" }
             if live.quietInput { return "No sound detected" }
             if let note = live.note {
                 switch note.kind {
@@ -159,7 +161,7 @@ struct GlideHome: View {
         if account.needsAccessDecision {
             return "Check your connection and try again. If you continue, SkyPhone will verify access when you start a session."
         }
-        return canStart ? "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI." : "Set up screen sharing and touch control."
+        return canStart ? "ChatGPT can hear you and see your screen during a session." : "Set up screen sharing and touch control."
     }
     private var showsReply: Bool {
         live.active && live.note != nil && live.issue == nil && !live.quietInput && !live.paused
@@ -554,6 +556,12 @@ struct GlideHome: View {
                     Label("Your screen and microphone are off.",systemImage:"lock.fill")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.bottom,20)
                 }
+                if live.speech.playing {
+                    Button("Stop speaking") { live.speech.interrupt() }.frame(minHeight:44)
+                } else if !live.active && account.signedIn && canStart && reconnect == nil && !showVPNWarning &&
+                    !account.skydiveAccessDenied && !account.needsAccessDecision && !account.requiresAccessRecheck {
+                    SpeakRepliesSwitch(speech: live.speech)
+                }
                 if live.active {
                     sessionControls
                 } else {
@@ -618,13 +626,13 @@ struct GlideHome: View {
                     Button("Use a different account") { confirmAccountSwitch = true }.frame(minHeight:44)
                 }
                 if live.streaming {
-                    Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
+                    Label(live.speech.speakerMuted ? "Sharing screen · Microphone paused" : "Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
                 } else if !live.active && account.signedIn && canStart && reconnect == nil && !account.skydiveAccessDenied && !account.needsAccessDecision {
                     if showAccessConfirmation && live.issue == nil && !showVPNWarning {
                         accessConfirmation.padding(.top,18).transition(.opacity)
                     } else {
-                        Text(live.issue == nil && !showVPNWarning ? "Pause or stop anytime" : "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI.").font(.footnote).foregroundStyle(ink.opacity(0.67))
+                        Text(live.issue == nil && !showVPNWarning ? "Pause or stop anytime" : "ChatGPT can hear you and see your screen during a session.").font(.footnote).foregroundStyle(ink.opacity(0.67))
                             .padding(.top,18)
                     }
                 }
@@ -745,12 +753,24 @@ struct GlideHome: View {
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
         .sheet(isPresented:$localTest) { PhoneTapCheck(model:model) }
-        .sheet(isPresented:$setup,onDismiss:{ finishingSetup = false }) {
-            NavigationStack {
-                if finishingSetup {
-                    NotificationSetup { setup = false }
-                } else {
-                    PhoneSetup(model:model,continueToNotifications:account.signedIn ? { finishingSetup = true } : nil)
+        .sheet(isPresented:$setup,onDismiss:{
+            testingSetup = false
+            defer { startAfterSetup = false }
+            // Only the explicit Start session button grants sharing consent.
+            guard startAfterSetup, phase == .active, !showVPNWarning, !account.busy,
+                  !account.checkingAccess, account.availability != .unavailable else { return }
+            startSession()
+        }) {
+            if testingSetup {
+                PhoneTapCheck(model:model, finishSetup: { start in
+                    startAfterSetup = start
+                    setup = false
+                })
+            } else {
+                NavigationStack {
+                    PhoneSetup(model:model, onFirstReady: {
+                        if setup && account.signedIn && !live.active { testingSetup = true }
+                    })
                 }
             }
         }
@@ -1242,6 +1262,8 @@ private struct RunEventRow: View {
 private struct PhoneTapCheck: View {
     @State private var vpnChoice = VPNChoice(.tap)
     let model: ProbeModel
+    var finishSetup: ((Bool) -> Void)? = nil
+    @State private var attempted = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var target = ProbeTargetControl()
@@ -1254,6 +1276,45 @@ private struct PhoneTapCheck: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                if let finishSetup {
+                    SetupTapPanel(running: running || !attempted, passed: passed, challenge: model.challenge,
+                                  status: status, target: target, activated: {
+                        if running { model.testTargetActivated() }
+                    }, retry: {
+                        passed = false
+                        interrupted = false
+                        running = true
+                    }, finish: {
+                        if !passed { SkyPhoneAnalytics.tapCheck("skipped", onboarding:true) }
+                        finishSetup(passed)
+                    })
+                    .toolbar { Button("Close") { finishSetup(false) }.disabled(running) }
+                    .onAppear {
+                        guard !attempted else { return }
+                        attempted = true
+                        running = true
+                    }
+                } else {
+                    settingsPanel
+                }
+            }
+            .inlineVPNChoice(vpnChoice)
+        }
+        .interactiveDismissDisabled(running)
+        .onChange(of: phase) { _, next in
+            if running && next != .active {
+                interrupted = true
+                model.cancelSelfTap()
+            }
+        }
+        .onDisappear { if running { model.cancelSelfTap() } }
+        .task(id: running) {
+            if running { await check() }
+        }
+    }
+
+    private var settingsPanel: some View {
             ScrollView {
                 VStack(spacing: 20) {
                     ProbeTargetButton(control: target, activated: passed, usesBloom: true) {
@@ -1323,19 +1384,6 @@ private struct PhoneTapCheck: View {
             .navigationTitle("Test phone control")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.disabled(running) }
-            .inlineVPNChoice(vpnChoice)
-        }
-        .interactiveDismissDisabled(running)
-        .onChange(of: phase) { _, next in
-            if running && next != .active {
-                interrupted = true
-                model.cancelSelfTap()
-            }
-        }
-        .onDisappear { if running { model.cancelSelfTap() } }
-        .task(id: running) {
-            if running { await check() }
-        }
     }
 
     private func check() async {
@@ -1345,11 +1393,16 @@ private struct PhoneTapCheck: View {
             status = "Finish the current session before testing."
             return
         }
-        SkyPhoneAnalytics.tapCheck("started")
-        defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed")) }
+        SkyPhoneAnalytics.tapCheck("started", onboarding: finishSetup != nil)
+        defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed"), onboarding: finishSetup != nil) }
         let previousStart = model.localConnection.manualStartGeneration
         status = "Connecting to this iPhone…"
         do {
+            if finishSetup != nil {
+                // Do not read the outgoing setup screen during the sheet transition.
+                try await Task.sleep(for: .milliseconds(350))
+                guard !interrupted, phase == .active else { throw CancellationError() }
+            }
             try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
             try Task.checkCancellation()
             // Only retry a missing marker, which fails before input submission.
