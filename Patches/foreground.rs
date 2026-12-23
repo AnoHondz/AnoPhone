@@ -43,10 +43,39 @@ impl Foreground {
 
 async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut RsdHandshake,
                     id: u64, text: &str) -> Result<(), ()> {
-    use idevice::core_device::{PasteboardServiceClient, GENERAL_PASTEBOARD};
+    use idevice::core_device::{DataInclusionPolicy, PasteboardServiceClient, GENERAL_PASTEBOARD};
+    use tokio::time::{sleep, timeout};
     let mut board = PasteboardServiceClient::connect_rsd(adapter, handshake).await.map_err(|_| ())?;
-    if quick_launch::skydive_launch_poll(id, false) != 0 { return Err(()); }
-    board.set_text(text, GENERAL_PASTEBOARD).await.map_err(|_| ())
+    let old = board.get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::Threshold(4 * 1024 * 1024))
+        .await.map_err(|_| ())?;
+    let revision = old.change_count.ok_or(())?;
+    if !old.can_restore() { return Err(()); }
+    // Reading rich items can take time. Abandon a stale snapshot before writing.
+    let head = board.get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::AllPromised)
+        .await.map_err(|_| ())?;
+    if head.change_count != Some(revision) || quick_launch::skydive_launch_poll(id, false) != 0 {
+        return Err(());
+    }
+    board.set_text(text, GENERAL_PASTEBOARD).await.map_err(|_| ())?;
+    let current = board.get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::Threshold(8192))
+        .await.map_err(|_| ())?;
+    if !current.owns_paste(revision, text) { return Err(()); }
+
+    // Swift retains the request through key-up, including on cancellation.
+    // Keep this worker serialized until the target has had time to consume V.
+    quick_launch::finish(id, 1);
+    let _ = timeout(Duration::from_secs(2), async {
+        while quick_launch::skydive_launch_poll(id, false) == 1 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await;
+    sleep(Duration::from_millis(350)).await;
+    let latest = board.get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::Threshold(8192))
+        .await.map_err(|_| ())?;
+    if latest.owns_paste(revision, text) {
+        board.restore_items(&old).await.map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 // A single universal HID report with both bits can type a literal "v" on iOS.
@@ -67,4 +96,58 @@ async fn paste_chord(hid: &mut IndigoHidClient<Box<dyn idevice::ReadWrite>>) -> 
     } else { pressed };
     let released = edge(hid, COMMAND, ButtonState::Up).await;
     pasted.and(released)
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use idevice::core_device::{PasteboardEntry, PasteboardItem, PasteboardPayload, PasteboardSnapshot};
+
+    fn sample() -> PasteboardSnapshot {
+        let uti = "public.utf8-plain-text".to_string();
+        PasteboardSnapshot {
+            pasteboard_name: None,
+            change_count: Some(42),
+            items: vec![PasteboardItem {
+                index: 0,
+                types: vec![uti.clone()],
+                data: vec![PasteboardEntry {
+                    uti,
+                    payload: PasteboardPayload::Inline("Café 👋".as_bytes().to_vec()),
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn only_restore_our_exact_write() {
+        let mut board = sample();
+        assert!(board.owns_paste(41, "Café 👋"));
+        assert!(!board.owns_paste(41, "another copy"));
+        assert!(!board.owns_paste(40, "Café 👋"));
+        assert!(!board.owns_paste(i64::MAX, "Café 👋"));
+        board.change_count = Some(43); // A second copy, even of the identical text.
+        assert!(!board.owns_paste(41, "Café 👋"));
+        board.change_count = None;
+        assert!(!board.owns_paste(41, "Café 👋"));
+        assert!(!board.can_restore());
+    }
+
+    #[test]
+    fn keep_every_representation_or_decline_before_writing() {
+        let mut board = sample();
+        board.items.clear();
+        assert!(board.can_restore());
+        board.items = sample().items;
+        board.items[0].types.push("public.png".into());
+        assert!(!board.can_restore());
+        board.items[0].data.push(PasteboardEntry {
+            uti: "public.png".into(),
+            payload: PasteboardPayload::Inline(vec![0, 1, 2]),
+        });
+        assert!(board.can_restore());
+        board.items[0].data[1].payload = PasteboardPayload::Promised { size: None };
+        assert!(!board.can_restore());
+        board.items[0].data[1].payload = PasteboardPayload::Inline(vec![0; 4194304]);
+        assert!(!board.can_restore());
+    }
 }

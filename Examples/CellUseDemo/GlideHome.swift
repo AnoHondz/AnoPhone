@@ -947,7 +947,7 @@ private struct SkydiveSettings: View {
                     Text("Test screen capture and one tap inside SkyPhone over the local VPN. No ChatGPT session is started.")
                 }
                 Section("Clipboard") {
-                    Text("SkyPhone uses paste for longer text, emoji and accented letters. This replaces what you last copied. SkyPhone doesn’t restore it.")
+                    Text("To paste longer text or emoji, SkyPhone saves what you copied briefly on this iPhone. It tries to put it back unless you copy something new.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

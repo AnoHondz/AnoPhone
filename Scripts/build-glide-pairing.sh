@@ -209,6 +209,7 @@ p=Path('Scripts/build-protocol-xcframework.sh')
 s=p.read_text().replace('python3 "$REPOSITORY_ROOT/BuildSupport/bootstrap_idevice.py"','')
 p.write_text(s)
 PY
+cat "$project_root/Patches/clipboard.rs" >> Vendor/idevice/idevice/src/services/core_device/pasteboard_service.rs
 cp "$project_root/Patches/foreground.rs" Rust/DeviceHubFFI/src/
 patch --batch --forward -F 0 -p1 < "$project_root/Patches/control-loop.patch"
 python3 ../../Scripts/enable-quick-launch.py
