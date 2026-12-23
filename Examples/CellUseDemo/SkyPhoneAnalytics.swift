@@ -116,8 +116,8 @@ enum SkyPhoneAnalytics {
         send(name:"Phone Check Result", properties:properties, flush:true)
     }
 
-    static func tapCheck(_ outcome: String, onboarding: Bool) {
-        send(name:"Local Tap Check", properties:["outcome":outcome, "tap_source": onboarding ? "setup" : "manual"], flush:true)
+    static func tapCheck(_ outcome: String) {
+        send(name:"Local Tap Check", properties:["outcome":outcome], flush:true)
     }
 
     static func prefetch(_ outcome: String) {
