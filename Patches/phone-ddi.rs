@@ -130,6 +130,30 @@ mod phone_ddi {
         bytes.len() == file.1 && format!("{:x}", Sha256::digest(bytes)) == file.2
     }
 
+    // Only public, pinned assets. Never cache personalized signing state.
+    // iOS sets HOME to this app's sandbox. A missing or evicted cache is harmless.
+    fn cache_directory() -> Option<std::path::PathBuf> {
+        if !cfg!(target_os = "ios") { return None; }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+        home.is_absolute().then(|| home.join("Library/Caches/SkyPhoneDDI"))
+    }
+
+    fn cached(directory: &std::path::Path, file: (&str, usize, &str)) -> Option<Vec<u8>> {
+        let path = directory.join(file.2);
+        if std::fs::metadata(&path).ok()?.len() != file.1 as u64 { return None; }
+        let bytes = std::fs::read(path).ok()?;
+        valid(&bytes, file).then_some(bytes)
+    }
+
+    fn store_verified(directory: &std::path::Path, digest: &str, bytes: &[u8]) {
+        if std::fs::create_dir_all(directory).is_err() { return; }
+        // Only one native preparation may run at once. Readers see complete files.
+        let temp = directory.join(format!("{digest}.partial"));
+        if std::fs::write(&temp, bytes).is_err() || std::fs::rename(&temp, directory.join(digest)).is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+    }
+
     #[derive(serde::Serialize)]
     struct DownloadFailure {
         file: &'static str,
@@ -212,9 +236,17 @@ mod phone_ddi {
     }
 
     async fn assets(token: u64, roots: [&str; 2]) -> Result<Cryptex1Assets, PublicFailure> {
+        assets_from(token, roots, cache_directory().as_deref()).await
+    }
+
+    async fn assets_from(token: u64, roots: [&str; 2], directory: Option<&std::path::Path>) -> Result<Cryptex1Assets, PublicFailure> {
         let mut preferred = 0;
         let mut parts = Vec::new();
         for index in 0..FILES.len() {
+            if let Some(bytes) = directory.and_then(|dir| cached(dir, FILES[index])) {
+                parts.push(bytes);
+                continue;
+            }
             report(token, Stage::Download);
             // Switch mirrors on failure and keep the working one for subsequent files.
             let timeout = download_timeout(FILES[index].0);
@@ -223,7 +255,11 @@ mod phone_ddi {
             for attempt in 1..=2 {
                 let started = std::time::Instant::now();
                 let (stage, error, http_status) = match tokio::time::timeout(timeout, download(roots[preferred], index)).await {
-                    Ok(Ok(bytes)) => { part = Some(bytes); break; }
+                    Ok(Ok(bytes)) => {
+                        if let Some(dir) = directory { store_verified(dir, FILES[index].2, &bytes); }
+                        part = Some(bytes);
+                        break;
+                    }
                     Ok(Err(reason)) => reason,
                     Err(_) => (Stage::Download, "timeout".into(), None),
                 };
@@ -497,6 +533,19 @@ mod phone_ddi {
             assert!(PREPARATION_TIMEOUT.as_secs() >= worst_case + 54);
         }
         #[test]
+        fn cache_revalidates_size_and_digest() {
+            let dir = std::env::temp_dir().join(format!("ddi-check-{}", std::process::id()));
+            let file = ("test", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+            store_verified(&dir, file.2, b"abc");
+            assert_eq!(cached(&dir, file).unwrap(), b"abc");
+            for bad in [b"abd".as_slice(), b"ab"] {
+                std::fs::write(dir.join(file.2), bad).unwrap();
+                assert!(cached(&dir, file).is_none());
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
         fn rejects_corrupt_or_short_downloads() {
             let file = (
                 "test",
@@ -517,7 +566,11 @@ mod phone_ddi {
                 .unwrap();
             let token = unsafe { skyphone_prepare_ddi(c"test".as_ptr()) };
             assert_ne!(token, 0);
-            let bundle = rt.block_on(assets(token, ROOTS)).unwrap();
+            let dir = std::env::temp_dir().join(format!("ddi-download-{}", std::process::id()));
+            let bundle = rt.block_on(assets_from(token, ROOTS, Some(&dir))).unwrap();
+            let offline = ["https://127.0.0.1:1"; 2];
+            rt.block_on(assets_from(token, offline, Some(&dir))).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
             let mut buf = [0; 512];
             let mut pop = || unsafe { skyphone_ddi_failure(token, buf.as_mut_ptr(), buf.len()) };
             assert_eq!(pop(), 0, "primary mirror needed fallback");

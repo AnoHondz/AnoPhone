@@ -27,7 +27,11 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         }
         if request.url?.path == "/realtime/sd" {
             let key = request.value(forHTTPHeaderField:"ChatGPT-Account-Id")!
+            precondition(request.timeoutInterval == 40)
             switch key {
+            case "slowAnswer":
+                client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
+                return
             case "yes", "writeFailure": respond(403,#"{"error":{"message":"private"}} "#)
             case "detail": respond(403,#"{"detail":"private"}"#)
             case "other": respond(403,#"{"message":"private"}"#)
@@ -54,6 +58,14 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             respond(200,#"{"selection":{"available":true}}"#)
             return
         }
+        if key == "blockedPage" {
+            respond(403,"<html>private@example.com</html>")
+            return
+        }
+        if key == "offline" {
+            client?.urlProtocol(self,didFailWithError:URLError(.notConnectedToInternet))
+            return
+        }
         if key == "timeout" {
             client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
             return
@@ -77,6 +89,32 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
     }
 }
 
+@MainActor final class FakeBrowser: LoginBrowser {
+    enum Mode { case cancel, interrupt, unavailable, success }
+    let mode: Mode
+    var closed = 0
+    var opened = 0
+    var onClose: (@MainActor (Bool) -> Void)?
+    var deliver: ((URL) -> Void)?
+    init(_ mode: Mode) { self.mode = mode }
+    func open(_ url: URL, onClose: @escaping @MainActor (Bool) -> Void) -> Bool {
+        opened += 1
+        self.onClose = onClose
+        switch mode {
+        case .cancel: onClose(true)
+        case .interrupt: onClose(false)
+        case .unavailable: return false
+        case .success: deliver?(url)
+        }
+        return true
+    }
+    func close() {
+        closed += 1
+        // Model the cancellation emitted when dismissing a successful session.
+        onClose?(true)
+    }
+}
+
 @main struct Check {
     @MainActor static func main() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -85,7 +123,13 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         let cases: [String:SkydiveAvailability] = [
             "yes":.available, "no":.unavailable, "missing":.unknown, "wrongType":.unknown,
             "html":.unknown, "timeout":.unknown, "401":.unknown, "403":.unknown,
-            "429":.unknown, "503":.unknown
+            "429":.unknown, "503":.unknown, "blockedPage":.unknown, "offline":.unknown,
+            "302":.unknown, "400":.unknown, "404":.unknown, "409":.unknown, "422":.unknown, "418":.unknown
+        ]
+        let probeFailures: [String:SkydiveAvailability.Failure] = [
+            "429":.rateLimited, "503":.server, "401":.unauthorized, "403":.forbidden,
+            "blockedPage":.forbiddenHTML, "offline":.offline, "html":.html, "timeout":.timeout,
+            "missing":.malformed, "wrongType":.malformed, "302":.redirect, "400":.badRequest, "404":.notFound, "409":.conflict, "422":.unprocessable, "418":.otherHTTP
         ]
         for (key, expected) in cases {
             let credentials = GlideSession(access:"fixture",refresh:nil,accountID:key,expires:nil)
@@ -93,6 +137,7 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             precondition(account.needsInitialCheck(returning:false))
             precondition(!account.needsInitialCheck(returning:true))
             let actual = await account.checkAccess()
+            precondition(account.accessFailure == probeFailures[key],key)
             precondition(actual == expected, "Unexpected availability for " + key)
             precondition(!account.needsInitialCheck(returning:false) && !account.checkingAccess)
             precondition(account.needsAccessDecision == (expected != .available))
@@ -111,12 +156,13 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         // A saved 106 denial must survive failed checks. Only a manual, positive
         // check and a successful Keychain update allow a fresh session request.
         for (key, expected) in [("success",GlideAccount.DenialCheck.available), ("yes",.available),
-                                ("timeout",.unknown), ("no",.unavailable), ("writeFailure",.saveFailed)] {
+                                ("timeout",.unknown), ("blockedPage",.unknown), ("401",.unknown), ("no",.unavailable), ("writeFailure",.saveFailed)] {
             let vault = FixtureVault()
             vault.saved = GlideSession(access:"fixture",refresh:"refresh",accountID:key,expires:nil,skydiveAccessDenied:true)
             let account = GlideAccount(session:vault.read(),http:http,vault:vault)
             let result = await account.recheckDeniedAccess()
             precondition(result == expected)
+            precondition(account.accessFailure == probeFailures[key],key)
             let allowed = expected == .available
             precondition(account.skydiveAccessDenied == !allowed && !account.checkingAccess)
             precondition((vault.saved?.skydiveAccessDenied == true) == !allowed)
@@ -163,7 +209,7 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             ("writeFailure","jsonErrorObject","failed"), ("other","otherJSON","notAttempted"),
             ("html","html","notAttempted"), ("retry","html","notAttempted"),
             ("expired","html","notAttempted"), ("plain","unknown","notAttempted"),
-            ("success","",""), ("limited","","")
+            ("success","",""), ("limited","",""), ("slowAnswer","","")
         ] {
             let vault = FixtureVault()
             let credentials = GlideSession(access:"fixture",refresh:"fixture",accountID:key,
@@ -179,8 +225,13 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                 let result = try await account.answer("offer",width:1,height:1,pairedLaunchAvailable:false,trace:attempt)
                 precondition(key == "success" && result == "answer")
             } catch {
+                attempt.record(error)
                 precondition(key != "success" && (error is SkydiveAccessDenied) == locks)
             }
+            if key == "slowAnswer" {
+                precondition(attempt.answerTimedOut && attempt.requestCount == 1 && attempt.requestSeconds != nil)
+            }
+            if key == "retry" { precondition(attempt.requestCount == 2) }
             precondition(account.skydiveAccessDenied == locks)
             let recheck = !shape.isEmpty && !locks
             precondition(account.requiresAccessRecheck == recheck)
@@ -195,9 +246,21 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                     precondition(retryTrace.stage == .authentication && retryTrace.httpStatus == nil)
                 }
                 _ = await account.checkAccess()
-                precondition(!account.requiresAccessRecheck && !account.skydiveAccessDenied)
+                precondition(account.requiresAccessRecheck == (key != "plain") && !account.skydiveAccessDenied)
                 account.continueWithoutCheck()
-                precondition(account.needsAccessDecision == (key != "html" && key != "plain"), key)
+                precondition(account.needsAccessDecision == (key != "plain"), key)
+                if key == "html" {
+                    precondition(account.accessFailure == .html)
+                    let again = await account.checkAccess()
+                    precondition(again == .unknown && account.requiresAccessRecheck)
+                    let blockedTrace = SessionConnection()
+                    do {
+                        _ = try await account.answer("offer",width:1,height:1,pairedLaunchAvailable:false,trace:blockedTrace)
+                        fatalError("Inconclusive recheck allowed a session")
+                    } catch {
+                        precondition(blockedTrace.httpStatus == nil)
+                    }
+                }
             }
             precondition((vault.saved?.skydiveAccessDenied == true) == (write == "saved"))
             if shape.isEmpty {
@@ -230,6 +293,39 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
         precondition(!ChatGPTReachability.possibleConflict(before:.unknown,after:.unreachable))
         precondition(!ChatGPTReachability.possibleConflict(before:.reachable,after:.reachable))
         precondition(!ChatGPTReachability.possibleConflict(before:.reachable,after:.unknown))
+        for mode in [FakeBrowser.Mode.cancel, .interrupt, .unavailable] {
+            let presenter = FakeBrowser(mode)
+            let attempt = try BrowserLogin()
+            let fallback = AsyncStream<Void>.makeStream()
+            var fallbackCount = 0
+            let job = Task {
+                try await attempt.authorize(client:"fixture", browser:presenter) { url in
+                    precondition(url.host == "auth.openai.com")
+                    fallbackCount += 1
+                    fallback.continuation.yield(())
+                }
+            }
+            let deadline = Task {
+                try await Task.sleep(for: .seconds(8))
+                fatalError("Login lifecycle timed out")
+            }
+            if mode == .unavailable {
+                for await _ in fallback.stream { job.cancel(); break }
+            }
+            defer { deadline.cancel(); fallback.continuation.finish() }
+            do {
+                _ = try await job.value
+                fatalError("Unexpected login")
+            } catch is CancellationError {
+                precondition(mode != .interrupt)
+            } catch {
+                precondition(mode == .interrupt && error is GlideError)
+            }
+            precondition(fallbackCount == (mode == .unavailable ? 1 : 0))
+            precondition(presenter.opened == 1 && presenter.closed == 1)
+            try await Task.sleep(for:.milliseconds(100))
+        }
+
         let session = try BrowserLogin()
         let url = session.authorizeURL(client:"fixture")
         let fields = URLComponents(url:url,resolvingAgainstBaseURL:false)!.queryItems!
@@ -242,7 +338,9 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             try await Task.sleep(for:.seconds(8))
             fatalError("Loopback timed out")
         }
-        let grant = try await session.wait {
+        let presenter = FakeBrowser(.success)
+        presenter.deliver = { opened in
+            precondition(URLComponents(url:opened,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="state"})?.value == state)
             Task {
                 for (token,code) in [("unrelated","wrong"),(state,"fixture")] {
                     let callback = URL(string:BrowserLogin.redirect+"?state="+token+"&code="+code)!
@@ -250,7 +348,11 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
                 }
             }
         }
+        let grant = try await session.authorize(client:"fixture", browser:presenter) { _ in
+            fatalError("Unexpected second browser")
+        }
         watchdog.cancel()
+        precondition(presenter.closed == 1 && presenter.opened == 1)
         precondition(grant == "fixture")
         print("Browser sign-in loopback and state checks passed")
 
@@ -266,7 +368,9 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             (403, #"{"detail":"Forbidden"}"#, "ChatGPT declined this session (HTTP 403)."),
             (403, "<html>Forbidden</html>", "ChatGPT couldn’t verify this connection (HTTP 403)."),
             (401, errorResponse, "SkyPhone couldn’t verify your ChatGPT sign-in."),
-            (429, errorResponse, "SkyPhone is limiting session starts."),
+            (429, #"{"error":{"code":"insufficient_quota","type":"rate_limit_error"}}"#, "ChatGPT reported a usage limit."),
+            (429, #"{"error":{"code":"rate_limit_exceeded"}}"#, "ChatGPT is rate limiting session starts."),
+            (429, errorResponse, "ChatGPT is rate limiting session starts."),
             (503, errorResponse, "SkyPhone couldn’t start the session (HTTP 503)."),
             (200, "invalid JSON", "SkyPhone couldn’t start the session (HTTP 200)."),
         ]

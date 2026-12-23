@@ -16,6 +16,26 @@
         Self.launchGate.signal()
     }
 
+    // Staging writes the system clipboard. Only the caller sends Command-V,
+    // after checking the view again. A failed/ambiguous paste is never retried.
+    static func withStagedText(_ text: String, paste: () async throws -> Void) async throws {
+        try Task.checkCancellation()
+        guard LiveText.accepts(text) else { throw GlideError("Unsupported text.") }
+        let id = Array(text.utf8).withUnsafeBufferPointer {
+            skyphone_stage_text($0.baseAddress,$0.count)
+        }
+        guard id != 0 else { throw GlideError("Clipboard unavailable.") }
+        // Clearing the request releases the native clipboard guard after key-up.
+        defer { _ = skydive_launch_poll(id,true) }
+        skydive_watch_launch(id) { @Sendable id in PairedLauncher.launchFinished(id) }
+        try await launchGate.wait(until:ContinuousClock.now.advanced(by:.seconds(3))) {
+            skydive_launch_poll(id,false) == 0
+        }
+        try Task.checkCancellation()
+        guard skydive_launch_poll(id,false) == 1 else { throw GlideError("Clipboard unavailable.") }
+        try await paste()
+    }
+
     // The app service can bring an existing app forward without needing
     // that app to register a URL scheme. Only a fresh screen verifies it.
     func openApp(_ app:QuickLaunch, valid: () -> Bool) async throws -> (Bool,GlideReport.LinkPath) {

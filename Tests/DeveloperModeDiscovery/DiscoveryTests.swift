@@ -29,6 +29,44 @@ final class DiscoveryTests: XCTestCase {
 
     #if targetEnvironment(simulator)
     @MainActor
+    func testVPNChoice() throws {
+        continueAfterFailure = false
+        let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-simulateSetupVPN", "-simulateVPNConflict", "-simulateDiscoveryDenied"]
+        app.launch()
+        for label in ["Settings", "Phone control", "Continue"] {
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 10))
+            app.buttons[label].tap()
+        }
+        let connect = app.buttons["Connect and continue"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["Phone setup"].buttons["vpnChoiceCancel"].exists)
+        XCTAssertTrue(app.staticTexts["Another VPN may be active"].exists)
+        XCTAssertFalse(app.staticTexts["Setting up SkyPhone"].exists)
+        XCTAssertFalse(app.buttons["Keep my VPN"].exists)
+        XCTAssertFalse(app.switches["Download setup files first"].exists)
+        XCTAssertFalse(app.staticTexts["Already using Shadowrocket?"].exists)
+        XCTAssertFalse(app.buttons["Open SkyPhone Settings"].exists)
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.lifetime = .keepAlways
+        add(preview)
+        app.buttons["I need my current VPN"].tap()
+        XCTAssertTrue(app.staticTexts["Already using Shadowrocket?"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["vpnMissingRouteHelp"].exists)
+        XCTAssertFalse(connect.exists)
+        app.buttons["vpnChoiceBack"].tap()
+        XCTAssertTrue(connect.waitForExistence(timeout: 3))
+        app.buttons["vpnChoiceCancel"].tap()
+        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Open SkyPhone Settings"].exists)
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(connect.waitForExistence(timeout: 6))
+        connect.tap()
+        XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testDiscoveryDenialOffersSettingsWithoutManualExpansion() throws {
         continueAfterFailure = false
         let bundle = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "DiscoveryAppID") as? String)
@@ -40,6 +78,8 @@ final class DiscoveryTests: XCTestCase {
             app.buttons[label].tap()
         }
         XCTAssertTrue(app.buttons["Open SkyPhone Settings"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Connect and continue"].exists)
+        XCTAssertFalse(app.staticTexts["Another VPN may be active"].exists)
         XCTAssertTrue(app.staticTexts["Allow Local Network"].exists)
         XCTAssertFalse(app.buttons["Continue"].exists)
         XCTAssertFalse(app.buttons["Try again"].exists)
@@ -105,9 +145,11 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(app.buttons["Still missing?"].exists)
         XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
         tap("Continue")
-        XCTAssertTrue(app.buttons["Start pairing"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Get Settings ready"].exists)
-        XCTAssertTrue(app.staticTexts["“Enter Passcode” means your usual iPhone unlock passcode."].exists)
+        XCTAssertTrue(app.staticTexts["Approve in Settings"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Privacy & Security → Developer Mode"].exists)
+        XCTAssertFalse(app.staticTexts["Your pairing code"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "^[0-9]{6}$")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["Pairing help"].exists)
         XCTAssertFalse(app.buttons["Restart pairing"].exists)
         XCTAssertFalse(app.staticTexts["VPN configuration"].exists)
     }

@@ -7,6 +7,9 @@ public struct ConnectionRoute: Sendable, Equatable {
         case localVPN
         case vpnAdvertisedPort
         case direct
+
+        /// Reflect the local address while retaining the resolved pairing service port.
+        public static let skyPhone = Mode.vpnAdvertisedPort
     }
 
     public enum ValidationError: Error { case invalidPeer }
@@ -40,7 +43,9 @@ public struct ConnectionRoute: Sendable, Equatable {
         peerBytes = bytes
     }
 
+    public static let standardPort: UInt16 = 49152
+
     public func port(advertised: UInt16) -> UInt16 {
-        mode == .localVPN ? 49152 : advertised
+        mode == .localVPN ? Self.standardPort : advertised
     }
 }

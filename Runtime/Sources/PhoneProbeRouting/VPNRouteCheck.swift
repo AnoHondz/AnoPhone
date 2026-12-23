@@ -17,7 +17,7 @@ public enum VPNRouteCheck {
         var destination = sockaddr_in()
         destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         destination.sin_family = sa_family_t(AF_INET)
-        destination.sin_port = UInt16(49152).bigEndian
+        destination.sin_port = ConnectionRoute.standardPort.bigEndian
         guard route.peerHost.withCString({ inet_pton(AF_INET, $0, &destination.sin_addr) }) == 1 else {
             return .unavailable
         }

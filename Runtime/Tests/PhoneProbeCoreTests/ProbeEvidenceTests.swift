@@ -49,10 +49,16 @@ import Testing
 }
 
 @Test func challengeMustMatchWholeRandomMarker() {
-    let marker = "PROBEABCD23456789"
-    #expect(ProbeChecks.containsChallenge(["PROBE ABCD 23456789"], challenge: marker))
-    #expect(!ProbeChecks.containsChallenge(["PROBE ABCD 23456780"], challenge: marker))
-    #expect(!ProbeChecks.containsChallenge([marker], challenge: "PROBE"))
+    let marker = "01234567"
+    #expect(ProbeChecks.containsChallenge(["0123 4567"], challenge: marker))
+    #expect(!ProbeChecks.containsChallenge(["01234568"], challenge: marker))
+    #expect(!ProbeChecks.containsChallenge(["101234567"], challenge: marker))
+    #expect(!ProbeChecks.containsChallenge(["ID 01234567"], challenge: marker))
+    #expect(!ProbeChecks.containsChallenge(["0123456"], challenge: "0123456"))
+    #expect(!ProbeChecks.containsChallenge(["0123456A"], challenge: "0123456A"))
+    let generated = ProbeChecks.newChallenge()
+    #expect(generated.count == 8)
+    #expect(ProbeChecks.containsChallenge([generated], challenge: generated))
 }
 
 @Test func staleAndFutureFramesCannotAuthorizeInput() {
@@ -67,4 +73,30 @@ import Testing
     #expect(!text.contains("pairingCode"))
     #expect(!text.contains("screenshot"))
     #expect(!text.contains("privateKey"))
+}
+
+@Test func tapRequiresBothEventsInEitherOrder() {
+    var early = TapVerification(issued: 10)
+    early.observeActivation(at: 10.1)
+    #expect(!early.verified)
+    early.acknowledge(at: 10.2)
+    #expect(early.verified)
+
+    var late = TapVerification(issued: 10)
+    late.acknowledge(at: 10.1)
+    #expect(!late.verified)
+    late.observeActivation(at: 10.2)
+    #expect(late.verified)
+}
+
+@Test func tapRejectsEventsOutsideAttempt() {
+    var tap = TapVerification(issued: 10)
+    tap.observeActivation(at: 9)
+    tap.observeActivation(at: 13.01)
+    tap.acknowledge(at: 11)
+    #expect(!tap.verified)
+    tap = TapVerification(issued: 20)
+    tap.observeActivation(at: 21)
+    tap.acknowledge(at: 23.01)
+    #expect(!tap.verified)
 }

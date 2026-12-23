@@ -116,6 +116,24 @@ struct Frame {
     enum Status { case connected, disconnected }
     var status = Status.connected
     var calls = 0
+    var recover: (() -> Void)?
+    var recoveries = 0
+    var usingExistingRoute = false
+    var renewal: (() -> Void)?
+    var renewals = 0
+    func renewStalledRoute(until deadline:ContinuousClock.Instant, eligible: @MainActor () -> Bool) async throws -> Bool {
+        precondition(!usingExistingRoute)
+        guard let renewal, eligible(), ContinuousClock.now < deadline else { return false }
+        renewals += 1
+        renewal()
+        return true
+    }
+    func recoverInterruptedStart() async throws -> Bool {
+        recoveries += 1
+        guard let recover else { return false }
+        recover()
+        return true
+    }
     func connect(displayName:String) async throws { calls += 1 }
 }
 @MainActor final class ProbeModel {
@@ -127,7 +145,7 @@ struct Frame {
     var inputReady = true, layoutReady = true
     var phoneReady:Bool { hasSession && latestFrame != nil && inputReady && layoutReady }
     let localConnection = Tunnel()
-    func connectLocalVPN() async throws { try await localConnection.connect(displayName:"SkyPhone") }
+    func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws { try await localConnection.connect(displayName:"SkyPhone") }
     var devices = [DeviceSummary(id:.init(rawValue:"one"))]
     var opened:String?
     enum Failure { case peerAuthenticationFailed, pairingRejected, secureConnectionFailed }
@@ -136,10 +154,18 @@ struct Frame {
     var openedAt: _Concurrency.ContinuousClock.Instant?
     var frameOrientation = Frame.Metadata.Orientation.portrait
     var stops = 0, restarts = 0, discoverySnapshots = 0, connects = 0
-    var publishSnapshot = true
+    var publishSnapshot = true, rejectOnRestart = false, disconnectOnRestart = false
+    var immediateResult: String?
     var verificationResult: (Int, String)?
     func verification(for id: String) async -> (Int, String)? { verificationResult }
-    func restartPhoneDiscovery() async throws { restarts += 1; startDiscovery(); if publishSnapshot { discoverySnapshots += 1 } }
+    func restartPhoneDiscovery() async throws {
+        restarts += 1
+        startDiscovery()
+        if publishSnapshot { discoverySnapshots += 1 }
+        if let immediateResult { verificationResult = (10, immediateResult) }
+        if rejectOnRestart { verificationResult = (7, "rejected") }
+        if disconnectOnRestart { localConnection.status = .disconnected }
+    }
     var denied = false
     struct Probe { let denied: Bool; func stop() {} }
     func phoneNetworkProbe() -> Probe { Probe(denied: denied) }
@@ -397,10 +423,13 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
         precondition(owner == 0 && clearedRequests == 5)
         // Fail a saved session at the first-frame gate. Reopen only after
         // teardown and a new availability snapshot, with the original budget.
-        for mode in ["recover", "repeat", "stale", "rejected", "nativeReject", "new", "expired"] {
+        for mode in ["recover", "repeat", "stale", "rejected", "nativeReject", "new", "expired",
+                     "connect", "newConnect", "lateReject", "lostVPN", "background"] {
             let phone = ProbeModel()
             phone.discoveryActive = true
             phone.publishSnapshot = mode != "stale"
+            phone.rejectOnRestart = mode == "lateReject"
+            phone.disconnectOnRestart = mode == "lostVPN"
             phone.stall = true
             let start = ContinuousClock.now
             var checks: [PhoneCheck] = []
@@ -409,28 +438,211 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
                 if phone.closing { phone.closing = false; return }
                 if phone.connecting {
                     phone.connecting = false
+                    if ["connect", "newConnect"].contains(mode) && phone.connects == 1 {
+                        phone.lastFailure = .secureConnectionFailed
+                        return
+                    }
                     phone.hasSession = true
-                    if mode == "recover" && phone.connects == 2 { phone.latestFrame = Frame() }
+                    if ["recover","new","connect","newConnect"].contains(mode) && phone.connects == 2 { phone.latestFrame = Frame() }
                 } else if phone.hasSession && (phone.connects == 1 || mode != "expired") {
                     phone.hasSession = false
                     phone.closing = true
+                    if mode == "background" { phone.backgrounded = true }
                     if mode == "nativeReject" { phone.verificationResult = (3,"rejected") }
                     phone.lastFailure = mode == "rejected" ? .peerAuthenticationFailed : .secureConnectionFailed
                 }
             }
             do {
-                try await phone.waitForPhone(target, savedPairing: mode != "new", check:{ checks.append($0) })
-                precondition(mode == "recover" && phone.readyToStream)
-                precondition(SkyPhoneAnalytics.outcomes == ["firstFrameSecureRetry","firstFrameRecovered"])
-            } catch DiscoveryIssue.verificationRejected { precondition(["rejected","nativeReject"].contains(mode)) }
+                try await phone.waitForPhone(target, savedPairing: !["new","newConnect"].contains(mode), check:{ checks.append($0) })
+                precondition(["recover","new","connect","newConnect"].contains(mode) && phone.readyToStream)
+                let gate = ["recover":"firstFrame", "new":"newPairing_firstFrame", "connect":"connection", "newConnect":"newPairing_connection"][mode]!
+                precondition(SkyPhoneAnalytics.outcomes == [gate+"SecureRetry",gate+"Recovered"])
+            } catch DiscoveryIssue.verificationRejected { precondition(["rejected","nativeReject","lateReject"].contains(mode)) }
+              catch DiscoveryIssue.vpnDisconnected { precondition(mode == "lostVPN") }
               catch DiscoveryIssue.noResponse { precondition(mode == "stale") }
-              catch GlideReconnectError.unavailable { precondition(["repeat","new","expired"].contains(mode)) }
+              catch GlideReconnectError.unavailable { precondition(["repeat","background","expired"].contains(mode)) }
             ContinuousClock.tick = nil
-            precondition(phone.restarts == (["new","rejected","nativeReject"].contains(mode) ? 0 : 1))
-            precondition(phone.connects == (["recover","repeat","expired"].contains(mode) ? 2 : 1))
+            precondition(phone.restarts == (["background","rejected","nativeReject"].contains(mode) ? 0 : 1))
+            precondition(phone.connects == (["recover","new","connect","newConnect","repeat","expired"].contains(mode) ? 2 : 1))
             precondition(phone.opened == "one" && phone.stops == 0)
             if mode == "repeat" { precondition(checks.last == .firstFrame) }
             if ["expired","stale"].contains(mode) { precondition(start.duration(to:ContinuousClock.now) == .seconds(10)) }
+        }
+        for mode in ["transport", "timeout", "unreachable", "rejected", "failed", "repeat", "stale", "started", "late", "lateReject"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.publishSnapshot = mode != "stale"
+            SkyPhoneAnalytics.outcomes = []
+            let start = ContinuousClock.now
+            ContinuousClock.tick = {
+                let seconds = start.duration(to: ContinuousClock.now).components.seconds
+                if seconds == 1 {
+                    let initial = ["started","late"].contains(mode) ? "started" :
+                        (["repeat","stale","lateReject"].contains(mode) ? "transport" : mode)
+                    phone.verificationResult = (1, initial)
+                    if mode == "rejected" { phone.devices[0].reachability = .reachable }
+                } else if mode == "late" && seconds == 4 {
+                    phone.verificationResult = (2, "timeout")
+                } else if phone.restarts == 1 && (mode != "late" || seconds == 6) {
+                    phone.devices[0].reachability = .reachable
+                    phone.verificationResult = (3, mode == "repeat" ? "transport" : mode == "lateReject" ? "rejected" : "succeeded")
+                } else if mode == "repeat" && phone.restarts == 2 {
+                    phone.verificationResult = (4,"transport")
+                } else if mode == "started" && seconds == 4 {
+                    phone.devices[0].reachability = .reachable
+                    phone.verificationResult = (2, "succeeded")
+                }
+            }
+            do {
+                try await phone.waitForPhone(target)
+                precondition(["transport","timeout","unreachable","started","late"].contains(mode))
+                precondition(phone.connects == 1 && phone.opened == "one")
+                if mode != "started" {
+                    let cause = mode == "late" ? "timeout" : mode
+                    precondition(SkyPhoneAnalytics.outcomes == ["verifyRetry_" + cause, "verifyRecovered"])
+                }
+            } catch DiscoveryIssue.verificationRejected { precondition(["rejected","lateReject"].contains(mode) && phone.connects == 0) }
+              catch DiscoveryIssue.verificationFailed { precondition(["failed","repeat"].contains(mode) && phone.connects == 0) }
+              catch DiscoveryIssue.noResponse { precondition(mode == "stale" && phone.connects == 0) }
+            ContinuousClock.tick = nil
+            precondition(phone.restarts == (["rejected","failed","started"].contains(mode) ? 0 : mode == "repeat" ? 2 : 1))
+            precondition(start.duration(to: ContinuousClock.now) <= .seconds(10))
+        }
+        // Renewal is unavailable on shared or ambiguous paths. One delayed
+        // browser may recover within the existing budget without replacing VPN.
+        for mode in ["new","saved","lateSuccess","rejected","failed","cancel","background","stale","repeat"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.localConnection.usingExistingRoute = mode != "new"
+            let start = ContinuousClock.now
+            SkyPhoneAnalytics.outcomes = []
+            ContinuousClock.tick = {
+                let t = Int(start.duration(to: ContinuousClock.now).components.seconds)
+                if t <= 2 {
+                    phone.verificationResult = (t,"transport")
+                } else if t == 3 {
+                    precondition(phone.restarts == 1 && phone.connects == 0)
+                    phone.devices[0].reachability = .reachable
+                    phone.publishSnapshot = mode != "stale"
+                    if mode == "background" { phone.backgrounded = true }
+                    if mode == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
+                    phone.verificationResult = (t, ["failed","rejected"].contains(mode) ? mode :
+                        mode == "lateSuccess" ? "succeeded" : "timeout")
+                } else {
+                    phone.verificationResult = (t,mode == "repeat" ? "transport" : "succeeded")
+                }
+            }
+            let attempt = Task { @MainActor in try await phone.waitForPhone(target, savedPairing:mode != "new") }
+            do {
+                try await attempt.value
+                precondition(["new","saved","lateSuccess"].contains(mode) && phone.readyToStream)
+                if mode != "lateSuccess" { precondition(SkyPhoneAnalytics.outcomes.last == "browserRetryReady") }
+            } catch DiscoveryIssue.verificationRejected { precondition(mode == "rejected") }
+              catch DiscoveryIssue.verificationFailed { precondition(["failed","background","repeat"].contains(mode)) }
+              catch DiscoveryIssue.noResponse { precondition(mode == "stale") }
+              catch is CancellationError { precondition(mode == "cancel") }
+            ContinuousClock.tick = nil
+            precondition(phone.localConnection.renewals == 0 && phone.localConnection.calls == 0)
+            precondition(phone.restarts == (["new","saved","repeat","stale"].contains(mode) ? 2 : 1))
+            precondition(phone.connects == (["new","saved","lateSuccess"].contains(mode) ? 1 : 0))
+            precondition(start.duration(to:ContinuousClock.now) <= .seconds(10))
+        }
+        // A first-frame failure must get a fresh positive verification even
+        // if the browser publishes a reachable snapshot immediately.
+        for mode in ["verified","stale","rejected"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.stall = true
+            phone.localConnection.renewal = {}
+            SkyPhoneAnalytics.outcomes = []
+            ContinuousClock.tick = {
+                if phone.connecting {
+                    phone.connecting = false
+                    phone.hasSession = true
+                    if phone.connects == 2 { phone.latestFrame = Frame() }
+                } else if phone.hasSession {
+                    phone.hasSession = false
+                    phone.lastFailure = .secureConnectionFailed
+                } else if phone.restarts > 0 && mode != "stale" {
+                    phone.verificationResult = (1, mode == "rejected" ? "rejected" : "succeeded")
+                }
+            }
+            do {
+                try await phone.waitForPhone(target, savedPairing:false)
+                precondition(mode == "verified" && phone.readyToStream && phone.connects == 2)
+                precondition(SkyPhoneAnalytics.outcomes.last == "routeRecovered")
+            } catch DiscoveryIssue.verificationRejected { precondition(mode == "rejected" && phone.connects == 1) }
+              catch DiscoveryIssue.noResponse { precondition(mode == "stale" && phone.connects == 1) }
+            precondition(phone.localConnection.renewals == 1)
+            ContinuousClock.tick = nil
+        }
+        for mode in ["recover","twice","limit","rejected","shared","cancel","background"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.localConnection.usingExistingRoute = mode == "shared"
+            let start = ContinuousClock.now
+            phone.localConnection.renewal = {
+                if mode == "rejected" { phone.verificationResult = (99,"rejected") }
+                if mode == "background" { phone.backgrounded = true }
+                if mode == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+            ContinuousClock.tick = {
+                let succeeds = (mode == "recover" && phone.localConnection.renewals == 1) ||
+                               (mode == "twice" && phone.localConnection.renewals == 2)
+                phone.verificationResult = (phone.restarts + 1, succeeds ? "succeeded" : "timeout")
+                if succeeds { phone.devices[0].reachability = .reachable }
+            }
+            let attempt = Task { @MainActor in try await phone.waitForPhone(target) }
+            do {
+                try await attempt.value
+                precondition(["recover","twice"].contains(mode) && phone.connects == 1 && phone.readyToStream)
+            } catch is CancellationError { precondition(mode == "cancel") }
+              catch DiscoveryIssue.verificationFailed { precondition(["limit","shared"].contains(mode)) }
+              catch DiscoveryIssue.verificationRejected { precondition(mode == "rejected") }
+              catch GlideReconnectError.unavailable { precondition(mode == "background") }
+            ContinuousClock.tick = nil
+            precondition(phone.localConnection.renewals == (mode == "shared" ? 0 : ["twice","limit"].contains(mode) ? 2 : 1))
+            if !["recover","twice"].contains(mode) { precondition(phone.connects == 0) }
+            precondition(start.duration(to:ContinuousClock.now) <= .seconds(10))
+        }
+        // The previous snapshot can still show reachable during a new verification.
+        let checking = ProbeModel()
+        checking.discoveryActive = true
+        checking.verificationResult = (1, "started")
+        ContinuousClock.tick = { checking.verificationResult = (2, "rejected") }
+        do { try await checking.waitForPhone(target); fatalError("opened before verification finished") }
+        catch DiscoveryIssue.verificationRejected { precondition(checking.connects == 0) }
+        ContinuousClock.tick = nil
+        for mode in ["ok","stale","stillDown","cancel","rejectDuringRecovery","rejectOnRecoveryRestart","failDuringRecovery","unreachableOnRecoveryRestart"] {
+            let phone = ProbeModel()
+            phone.discoveryActive = true
+            phone.devices[0].reachability = .unavailable
+            phone.localConnection.status = .disconnected
+            phone.localConnection.recover = { [unowned phone] in
+                if mode != "stillDown" { phone.localConnection.status = .connected }
+                if mode != "stillDown" { phone.devices[0].reachability = .reachable }
+                if mode == "cancel" { phone.backgrounded = true }
+                if mode == "stale" { phone.publishSnapshot = false }
+                if mode == "rejectOnRecoveryRestart" { phone.immediateResult = "rejected" }
+                if mode == "unreachableOnRecoveryRestart" { phone.immediateResult = "unreachable" }
+                if mode == "failDuringRecovery" { phone.verificationResult = (9, "failed") }
+                if mode == "rejectDuringRecovery" { phone.verificationResult = (9, "rejected") }
+            }
+            do {
+                try await phone.waitForPhone(phone.devices[0])
+                precondition(mode == "ok" && phone.connects == 1)
+            } catch {
+                precondition(mode != "ok" && phone.connects == 0, mode)
+                if mode == "rejectOnRecoveryRestart" { precondition(error as? DiscoveryIssue == .verificationRejected) }
+                if ["unreachableOnRecoveryRestart","failDuringRecovery"].contains(mode) {
+                    precondition(error as? DiscoveryIssue == .verificationFailed)
+                }
+            }
+            if mode == "rejectDuringRecovery" { precondition(phone.restarts == 1) } // only the initial browser refresh
+            precondition(phone.localConnection.recoveries == 1)
         }
         print("Discovery and preparation deadlines, overlap, cancellation, cleanup, reconnect, repeated screenshot sessions and landscape frame freshness passed")
     }

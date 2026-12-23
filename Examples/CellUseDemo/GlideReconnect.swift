@@ -19,9 +19,9 @@ enum DiscoveryIssue: String, Error {
 
     var guidance: String {
         switch self {
-        case .vpnDisconnected: "SkyPhone’s VPN disconnected. Pause any other VPN, then try again to reconnect SkyPhone."
+        case .vpnDisconnected: "The local connection was interrupted. Try again to reconnect SkyPhone."
         case .localNetworkDenied: "Allow Local Network for SkyPhone in Settings, then return and try again."
-        case .verificationRejected: "Your iPhone rejected the saved pairing. Pair again with a new code."
+        case .verificationRejected: "Your iPhone rejected the saved pairing. Pair again in Developer Mode."
         case .verificationFailed: "SkyPhone found your iPhone but couldn’t verify the connection. Keep it unlocked with Wi-Fi on and try again."
         case .browserStopped: "Device discovery stopped. Keep SkyPhone open and try again to restart discovery."
         case .noResponse: "Your paired iPhone didn’t respond to discovery. Check Wi-Fi and Developer Mode, then try again. If you removed SkyPhone in Developer Mode, pair again."
@@ -147,7 +147,7 @@ enum PreparationStep: UInt8 {
     }
 
     // Called only following an explicit Start. Never start pairing here.
-    func restorePhone() async throws {
+    func restorePhone(confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         try Task.checkCancellation()
         if readyToStream { return }
         guard agentRun?.active != true, !pairing else { throw GlideReconnectError.busy }
@@ -160,7 +160,8 @@ enum PreparationStep: UInt8 {
         // Stop already closed the transport. Keep the idle paired client.
         if hasSession || connecting || discoveryActive { await stop() }
         try Task.checkCancellation()
-        do { try await connectLocalVPN() }
+        do { try await connectLocalVPN(confirmSwitch:confirmSwitch) }
+        catch is CancellationError { throw CancellationError() }
         catch { try Task.checkCancellation(); throw GlideReconnectError.tunnel }
         try Task.checkCancellation()
         await prepare()
@@ -194,6 +195,40 @@ enum PreparationStep: UInt8 {
                       check: (PhoneCheck) -> Void = { _ in },
                       progress: (PreparationStep) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
+        do {
+            try await checkPhone(selected, preparingImage:preparingImage, savedPairing:savedPairing,
+                                 check:check, progress:progress, afterSnapshot:nil)
+        } catch DiscoveryIssue.vpnDisconnected {
+            try Task.checkCancellation()
+            guard !preparingImage, canStart, !backgrounded, !closing, !hasSession, !connecting,
+                  lastFailure != .peerAuthenticationFailed, lastFailure != .pairingRejected
+            else { throw DiscoveryIssue.vpnDisconnected }
+            let beforeRecovery = await verification(for: selected.id.rawValue)?.0 ?? 0
+            try Task.checkCancellation()
+            guard !backgrounded, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            SkyPhoneAnalytics.discovery("vpnRecoveryRequested", restarted:true)
+            let connected = try? await localConnection.recoverInterruptedStart()
+            try Task.checkCancellation()
+            let latest = await verification(for: selected.id.rawValue)
+            try Task.checkCancellation()
+            if let latest, latest.0 > beforeRecovery {
+                if latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
+                if latest.1 == "failed" { throw DiscoveryIssue.verificationFailed }
+            }
+            guard connected == true, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            let snapshot = discoverySnapshots
+            try await restartPhoneDiscovery()
+            try Task.checkCancellation()
+            guard !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            try await checkPhone(selected, preparingImage:false, savedPairing:savedPairing,
+                                 check:check, progress:progress, afterSnapshot:snapshot)
+            SkyPhoneAnalytics.discovery("vpnRecovered", restarted:true)
+        }
+    }
+
+    private func checkPhone(_ selected: DeviceSummary, preparingImage: Bool, savedPairing: Bool,
+                            check: (PhoneCheck) -> Void, progress: (PreparationStep) -> Void,
+                            afterSnapshot: Int?) async throws {
         let started = ContinuousClock.now
         var timing = PhoneCheckTiming(start: started)
         var outcome = PhoneCheckTiming.Outcome.failed
@@ -221,9 +256,15 @@ enum PreparationStep: UInt8 {
         let probe = phoneNetworkProbe()
         defer { probe.stop() }
         let id = selected.id.rawValue
-        var baseline = await verification(for: id)?.0 ?? 0
-        var restarted = false
+        let initialVerification = await verification(for: id)
+        // A VPN recovery replaces the browser and clears its old results.
+        // A fast result from that new browser must still be consumed on poll one.
+        var baseline = afterSnapshot == nil ? (initialVerification?.0 ?? 0) : 0
+        var restarted = afterSnapshot != nil
         var verifiedAttempt = false
+        var verifying = initialVerification?.1 == "started"
+        var verifySnapshot: Int?
+        var verifiedAfterRestart = false
         func blocked(_ issue: DiscoveryIssue) -> DiscoveryIssue {
             if issue == .verificationRejected { outcome = .rejection }
             SkyPhoneAnalytics.discovery(issue.rawValue, restarted: restarted)
@@ -231,6 +272,13 @@ enum PreparationStep: UInt8 {
         }
         // Never reconnect from the previous browser's cached reachable snapshot.
         var retrySnapshot: Int?
+        var retryStage: PhoneCheck?
+        // Newly paired devices have also committed M6 before reaching this path.
+        // Preserve historical event names for saved first-frame recoveries.
+        func retryEvent(_ stage: PhoneCheck, recovered: Bool) -> String {
+            let gate = stage == .connection ? "connection" : "firstFrame"
+            return (savedPairing ? "" : "newPairing_") + gate + (recovered ? "Recovered" : "SecureRetry")
+        }
         var requested = false
         var previous: PreparationStep?
         var buffer = [UInt8]()
@@ -262,6 +310,36 @@ enum PreparationStep: UInt8 {
         let ordinaryDeadline = started.advanced(by: .seconds(10))
         let restartAt = started.advanced(by: .seconds(preparingImage ? 8 : 2))
         var deadline = started.advanced(by: .seconds(preparingImage ? 25 : 5))
+        var renewals = 0
+        var browserRetryAt: ContinuousClock.Instant?
+        var browserRetryUsed = false
+        // First try a new browser. If verification stalls again or a known
+        // peer loses its secure connection, refresh only SkyPhone's own VPN.
+        func renewIfSafe() async throws -> Bool {
+            guard afterSnapshot == nil, !preparingImage, renewals < 2,
+                  !probe.denied, !localConnection.usingExistingRoute else { return false }
+            let renewed = try await localConnection.renewStalledRoute(until:ordinaryDeadline) {
+                self.canStart && !self.backgrounded && !self.closing && !self.hasSession &&
+                    !self.connecting && self.lastFailure != .peerAuthenticationFailed &&
+                    self.lastFailure != .pairingRejected
+            }
+            try Task.checkCancellation()
+            guard renewed else { return false }
+            renewals += 1
+            SkyPhoneAnalytics.discovery("routeRenewed", restarted:true)
+            let latest = await verification(for:id)
+            try Task.checkCancellation()
+            if let (sequence,status) = latest, sequence > baseline {
+                if status == "rejected" { throw blocked(.verificationRejected) }
+                if status == "failed" { throw blocked(.verificationFailed) }
+                baseline = sequence
+            }
+            guard canStart, !backgrounded, !closing, !hasSession, !connecting,
+                  localConnection.status == .connected, ContinuousClock.now < ordinaryDeadline
+            else { throw GlideReconnectError.unavailable }
+            deadline = ordinaryDeadline
+            return true
+        }
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             if requested {
@@ -271,13 +349,87 @@ enum PreparationStep: UInt8 {
                 if hasSession || (!preparingImage && connecting) { report(pendingPhoneCheck) }
             }
             if requested && readyToStream {
-                if retrySnapshot != nil { SkyPhoneAnalytics.discovery("firstFrameRecovered", restarted: true) }
+                if let retryStage { SkyPhoneAnalytics.discovery(retryEvent(retryStage, recovered: true), restarted: true) }
+                if browserRetryUsed { SkyPhoneAnalytics.discovery("browserRetryReady", restarted:true) }
+                if renewals > 0 { SkyPhoneAnalytics.discovery("routeRecovered", restarted:true) }
                 outcome = .success
                 UserDefaults.standard.set(selected.id.rawValue,forKey:"glide.lastPhone")
                 UserDefaults.standard.set(true,forKey:"glide.connectedOnce")
                 return
             }
-            if !requested, !backgrounded, canStart, discoveryActive,
+            if !requested, !backgrounded {
+                // Consume a native result before trusting a cached reachable
+                // snapshot. Only explicitly retryable transport failures qualify.
+                let result = await verification(for: id)
+                try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else { break }
+                if let (sequence, status) = result, sequence > baseline {
+                    baseline = sequence
+                    verifying = status == "started"
+                    if status == "rejected" { throw blocked(.verificationRejected) }
+                    if status == "succeeded" {
+                        verifiedAttempt = false
+                        browserRetryAt = nil
+                        verifiedAfterRestart = true
+                    } else if status == "failed" {
+                        // A native protocol or identity check failed closed.
+                        throw blocked(.verificationFailed)
+                    } else if ["transport", "timeout", "unreachable"].contains(status) {
+                        verifiedAttempt = true
+                        verifiedAfterRestart = false
+                        guard !preparingImage, retrySnapshot == nil,
+                              canStart, !backgrounded else { throw blocked(.verificationFailed) }
+                        if probe.denied { throw blocked(.localNetworkDenied) }
+                        if localConnection.status != .connected { throw blocked(.vpnDisconnected) }
+                        if verifySnapshot != nil {
+                            // A shared route or an additional tunnel can make renewal unsafe.
+                            // Give the peer one settling interval, still consuming native
+                            // results so a rejection or success supersedes the pending retry.
+                            guard !browserRetryUsed else { throw blocked(.verificationFailed) }
+                            if browserRetryAt == nil, try await !renewIfSafe() {
+                                try Task.checkCancellation()
+                                let retryAt = ContinuousClock.now.advanced(by: .milliseconds(800))
+                                guard afterSnapshot == nil, renewals == 0,
+                                      retryAt.advanced(by: .seconds(2)) < ordinaryDeadline
+                                else { throw blocked(.verificationFailed) }
+                                browserRetryAt = retryAt
+                                deadline = ordinaryDeadline
+                                SkyPhoneAnalytics.discovery("browserRetryPending", restarted:true)
+                                continue
+                            }
+                        }
+                        if browserRetryAt == nil {
+                            restarted = true
+                            verifySnapshot = discoverySnapshots
+                            SkyPhoneAnalytics.discovery("verifyRetry_" + status, restarted: true)
+                            // A late failure gets a short fresh verification window.
+                            // The overall ten-second deadline still covers connection.
+                            deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
+                            try await restartPhoneDiscovery()
+                            continue
+                        }
+                    }
+                }
+                if probe.denied { throw blocked(.localNetworkDenied) }
+                if retrySnapshot != nil || verifySnapshot != nil {
+                    if localConnection.status != .connected { throw blocked(.vpnDisconnected) }
+                    guard !backgrounded else { throw GlideReconnectError.unavailable }
+                }
+            }
+            if let retryAt = browserRetryAt, !verifying, ContinuousClock.now >= retryAt {
+                guard !backgrounded, canStart, discoveryActive,
+                      lastFailure != .peerAuthenticationFailed, lastFailure != .pairingRejected
+                else { throw blocked(.verificationFailed) }
+                browserRetryAt = nil
+                browserRetryUsed = true
+                verifySnapshot = discoverySnapshots
+                SkyPhoneAnalytics.discovery("browserRetry", restarted:true)
+                try await restartPhoneDiscovery()
+                continue
+            }
+            if !requested, !backgrounded, !verifying, canStart, discoveryActive,
+               afterSnapshot.map({ discoverySnapshots > $0 }) ?? true,
+               verifySnapshot.map({ verifiedAfterRestart && discoverySnapshots > $0 }) ?? true,
                retrySnapshot.map({ discoverySnapshots > $0 }) ?? true,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
                 if preparingImage && !skyphone_arm_ddi(token) { throw GlideReconnectError.busy }
@@ -286,17 +438,13 @@ enum PreparationStep: UInt8 {
                 requested = true
                 probe.stop()
                 deadline = preparingImage ? ContinuousClock.now.advanced(by: .seconds(270)) : ordinaryDeadline
-                if restarted && retrySnapshot == nil { SkyPhoneAnalytics.discovery("rediscovered", restarted: true) }
+                if restarted && retrySnapshot == nil && afterSnapshot == nil {
+                    SkyPhoneAnalytics.discovery(verifySnapshot == nil ? "rediscovered" : "verifyRecovered", restarted: true)
+                }
             }
             if !requested, !backgrounded {
-                let result = await verification(for: id)
-                try Task.checkCancellation()
-                if let (sequence, outcome) = result, sequence > baseline {
-                    if outcome == "rejected" { throw blocked(.verificationRejected) }
-                    verifiedAttempt = outcome == "failed"
-                }
-                if probe.denied { throw blocked(.localNetworkDenied) }
-                if !restarted, canStart, !discoveryActive || ContinuousClock.now >= restartAt {
+                // Avoid interrupting a live Pair Verify exchange at the generic two-second mark.
+                if !restarted, canStart, !discoveryActive || (!verifying && ContinuousClock.now >= restartAt) {
                     restarted = true
                     SkyPhoneAnalytics.discovery("restart", restarted: true)
                     try await restartPhoneDiscovery()
@@ -306,25 +454,36 @@ enum PreparationStep: UInt8 {
                 if lastFailure == .peerAuthenticationFailed || lastFailure == .pairingRejected {
                     throw blocked(.verificationRejected)
                 }
-                // A transient secure transport failure after opening a saved
-                // session can leave a stale endpoint. Wait for disconnect to
+                // A secure transport failure can arrive during connect or before
+                // the first frame, even immediately after a save. Wait for teardown to
                 // finish, then rebuild discovery once, retaining the same ID,
                 // vault and absolute deadline. Never retry an auth rejection.
-                guard savedPairing, !preparingImage, retrySnapshot == nil,
-                      lastCheck == .firstFrame, lastFailure == .secureConnectionFailed,
+                guard !preparingImage, let failedStage = lastCheck,
+                      failedStage == .connection || failedStage == .firstFrame,
+                      lastFailure == .secureConnectionFailed,
                       !backgrounded, localConnection.status == .connected else {
                     throw GlideReconnectError.unavailable
                 }
                 if !closing {
                     if let (sequence, result) = await verification(for: id), sequence > baseline {
                         if result == "rejected" { throw blocked(.verificationRejected) }
+                        if result == "failed" { throw blocked(.verificationFailed) }
                         baseline = sequence
                     }
                     try Task.checkCancellation()
                     guard canStart, !backgrounded, discoveryActive, ContinuousClock.now < deadline else {
                         throw GlideReconnectError.unavailable
                     }
-                    SkyPhoneAnalytics.discovery("firstFrameSecureRetry", restarted: true)
+                    let renewed = try await renewIfSafe()
+                    guard renewed || (retrySnapshot == nil && verifySnapshot == nil) else {
+                        throw GlideReconnectError.unavailable
+                    }
+                    if renewed {
+                        verifySnapshot = discoverySnapshots
+                        verifiedAfterRestart = false
+                    }
+                    retryStage = failedStage
+                    SkyPhoneAnalytics.discovery(retryEvent(failedStage, recovered: false), restarted: true)
                     restarted = true
                     retrySnapshot = discoverySnapshots
                     requested = false

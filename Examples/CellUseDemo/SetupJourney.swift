@@ -26,7 +26,7 @@ final class SetupJourney {
         case pair = "Pairing Screen Viewed"
         case pairing = "Pairing Started"
         case advertising = "Pairing Advertising"
-        case code = "Pairing Code Issued"
+        case approval = "Pairing Approval Requested"
         case peer = "Pairing Peer Connected"
         case saving = "Pairing Saving"
         case saved = "Pairing Saved"
@@ -52,7 +52,7 @@ final class SetupJourney {
 
     enum Reason: String {
         case discoveryUnavailable, discoveryNotVisible, developerModeDisabled, vpnFailed
-        case networkUnavailable, localNetworkDenied, busy, codeTimeout, pairingTimeout
+        case networkUnavailable, localNetworkDenied, busy, advertisingTimeout, pairingTimeout
         case pairingRejected, incorrectCode, needsPairing, corruptRecord, authenticationFailed
         case pairingFailed, deviceLocked, imageRequired, imageIncompatible, preparationFailed
         case mediaFailed, phoneUnreachable, backgroundDenied, backgroundExpired, connectionLost, secureConnectionFailed
@@ -63,23 +63,41 @@ final class SetupJourney {
         case deviceCheckFailed, controlsFailed, imageCheckFailed
     }
 
+    // Stable support references. Never derive a reference from a device or account.
+    private(set) var supportID: String?
+    static func reference(_ reason: Reason) -> String {
+        switch reason {
+        case .vpnFailed: "VPN-01"
+        case .networkUnavailable: "NET-01"
+        case .localNetworkDenied: "NET-02"
+        case .developerModeDisabled, .discoveryUnavailable, .discoveryNotVisible: "DEV-01"
+        case .backgroundDenied, .backgroundExpired, .advertisingTimeout, .pairingTimeout: "PAIR-01"
+        case .pairingFailed, .pairingRejected, .incorrectCode, .needsPairing, .corruptRecord, .authenticationFailed: "PAIR-02"
+        case .savedPairingNotFound, .newPairingNotFound, .discoveryStalled, .phoneUnreachable, .deviceOffline: "FIND-01"
+        case .connectionStalled, .connectionLost, .secureConnectionFailed: "LINK-01"
+        case .deviceLocked, .busy: "PHONE-01"
+        case .downloadFailed, .verificationFailed, .signingFailed, .transferFailed, .confirmationFailed, .imageRequired, .imageIncompatible, .imageCheckFailed, .deviceCheckFailed, .preparationFailed: "PREP-01"
+        case .mediaFailed, .firstFrameStalled, .staleFrame, .touchStalled, .controlsStalled, .controlsFailed: "CTRL-01"
+        }
+    }
+
     enum Recovery: String {
-        case discoveryHelpExpanded, pairingModeMissing
-        case newCodeRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
+        case discoveryHelpExpanded, pairingModeMissing, wifiRestored
+        case pairingRetryRequested, discoveryRetry, macHelp, retryAfterHelp, pairAgain, restartPairing
         case retry, openSettings, checkWithoutDownload, preparePhone
     }
 
     // One foreground round trip for the challenge that was visible on departure.
     // Backgrounding is observable. Which app opened is not.
     struct Handoff {
-        enum Event: String { case leftWithCode, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
+        enum Event: String { case leftBeforeAdvertising, leftForApproval, returnedBeforePeer, returnedAfterPeer, returnedExpired, returnedEnded }
         private var away = false
         private(set) var offerHelp = false
 
-        mutating func leave(waitingForPeer: Bool) -> Event? {
-            guard waitingForPeer, !away else { return nil }
+        mutating func leave(waitingForPeer: Bool, starting: Bool = false) -> Event? {
+            guard (waitingForPeer || starting), !away else { return nil }
             away = true
-            return .leftWithCode
+            return waitingForPeer ? .leftForApproval : .leftBeforeAdvertising
         }
 
         mutating func resume(waitingForPeer: Bool, reachedPeer: Bool, expired: Bool) -> Event? {
@@ -93,12 +111,32 @@ final class SetupJourney {
     }
 
     enum Execution: String { case granted, fallback, expired }
+    // A Wi-Fi path hint is neither a probe of the local tunnel nor proof of
+    // Bonjour visibility. It can trigger one discovery retry, never a VPN switch.
+    struct WiFiRecovery {
+        enum Path: String, Sendable { case unknown, unavailable, available }
+        var path: Path = .unknown
+        private var waiting = false
+        private var retried = false
+
+        mutating func shouldRetry(failedDiscovery: Bool, canResume: Bool) -> Bool {
+            guard failedDiscovery, !retried else { waiting = false; return false }
+            if path == .unavailable { waiting = true }
+            guard waiting, path == .available, canResume else { return false }
+            retried = true
+            waiting = false
+            return true
+        }
+    }
+
     enum Signal {
+        case wifi(WiFiRecovery.Path)
         case execution(Execution)
         case handoff(Handoff.Event)
         case step(Step), blocked(Reason), recovery(Recovery), exited, background, resumed
         var name: String {
             switch self {
+            case .wifi: "Setup Wi-Fi Path"
             case .execution: "Pairing Background Work"
             case .handoff: "Pairing Handoff"
             case .step(let step): step.rawValue
@@ -111,6 +149,7 @@ final class SetupJourney {
         }
         var reason: String? {
             switch self {
+            case .wifi(let path): path.rawValue
             case .execution(let event): event.rawValue
             case .handoff(let event): event.rawValue
             case .blocked(let reason): reason.rawValue
@@ -140,6 +179,8 @@ final class SetupJourney {
     }
 
     func record(_ signal: Signal) {
+        if case .blocked(let reason) = signal { supportID = Self.reference(reason) }
+        if case .step = signal { supportID = nil }
         guard let started, !ended else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - started

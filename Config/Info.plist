@@ -15,12 +15,12 @@
     <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).reply</string>
     <key>CFBundleURLSchemes</key><array><string>skydive</string></array>
   </dict></array>
-  <key>CFBundleVersion</key><string>107</string>
+  <key>CFBundleVersion</key><string>116</string>
   <key>SkyPhoneFeedbackEnabled</key><string>$(SKYPHONE_FEEDBACK_ENABLED)</string>
   <key>SkyPhoneReviewCode</key><string>$(SKYPHONE_REVIEW_CODE)</string>
   <key>SkyPhoneMixpanelToken</key><string>$(SKYPHONE_MIXPANEL_TOKEN)</string>
   <key>SkyPhoneMixpanelRegion</key><string>$(SKYPHONE_MIXPANEL_REGION)</string>
-  <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string></array>
+  <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string><string>screen-capture</string></array>
   <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).probe.*</string></array>
   <key>NSCameraUsageDescription</key><string>SkyPhone AI uses a video library for live screen sharing. Screen sharing does not use your camera. You can deny camera access.</string>
   <key>NSMicrophoneUsageDescription</key><string>Share your voice with OpenAI during a live session.</string>

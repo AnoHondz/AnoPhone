@@ -2,6 +2,7 @@
 extern crate self as idevice;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 static CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+static LISTS: AtomicUsize = AtomicUsize::new(0);
 static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 mod tcp {
     pub mod handle {
@@ -39,6 +40,7 @@ mod core_device {
             internal: bool,
             default_apps: bool,
         ) -> Result<Vec<AppListEntry>, ()> {
+            LISTS.fetch_add(1, SeqCst);
             assert!(!clips && removable && !hidden && !internal && default_apps);
             Ok([
                 ("Calendar", "com.apple.mobilecal", false),
@@ -113,12 +115,17 @@ async fn connection_reuse_and_timeout() {
         ("CALENDAR", 1),
         ("WhatsApp", 1),
         ("Whats App", 1),
+        ("Notes", -5),
         ("Whats", -5),
         ("SkyApp", -5),
         ("Notes", -5),
         ("Secret", -5),
         ("com.apple.mobilecal", -5),
     ] {
+        if name == "Whats" {
+            assert_eq!(LISTS.load(SeqCst), 1);
+            tokio::time::advance(std::time::Duration::from_secs(11)).await;
+        }
         let id = unsafe { skydive_launch_begin_named(name.as_ptr(), name.len()) };
         assert_ne!(id, 0);
         tokio::task::yield_now().await;
@@ -126,7 +133,59 @@ async fn connection_reuse_and_timeout() {
     }
     assert_eq!(REQUESTS.load(SeqCst), 7);
     assert_eq!(CONNECTIONS.load(SeqCst), 2);
+    assert_eq!(LISTS.load(SeqCst), 4);
+    let stage = |bytes: &[u8]| unsafe { skyphone_stage_text(bytes.as_ptr(), bytes.len()) };
+    for invalid in [b"".as_slice(), b"a\nb", b"a\0b", &[0xff], &[b'a';4097]] {
+        assert_eq!(stage(invalid), 0);
+    }
+    let text = "Café 東京 👋".as_bytes();
+    let id = stage(text);
+    assert_ne!(id, 0);
+    assert_eq!(skydive_launch_begin(1), 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(id,false),1);
+    assert_eq!(stage(text), 0, "no overlap before key release");
+    assert_eq!(skydive_launch_poll(id,true),1);
+    assert_eq!(PASTES.load(SeqCst),1);
+    let cancelled = stage(text);
+    assert_ne!(cancelled,0);
+    skydive_launch_poll(cancelled,true);
+    tokio::task::yield_now().await;
+    assert_eq!(PASTES.load(SeqCst),1);
+    let next = stage(text);
+    assert_ne!(next, 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(next, false), 0, "wait for previous restore");
+    tokio::time::advance(std::time::Duration::from_millis(400)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(next, true), 1);
+    assert_eq!(PASTES.load(SeqCst), 2);
+    // The capture loop drops the launch worker on suspension. A pending
+    // request must neither survive that drop nor wake up in its replacement.
+    let queued = skydive_launch_begin(1);
+    assert_ne!(queued, 0);
     worker.abort();
     let _ = worker.await;
     assert!(!skydive_launch_available());
+    assert_eq!(skydive_launch_poll(queued, false), -1);
+    assert_eq!(skydive_launch_begin(1), 0);
+    let replacement = tokio::spawn(serve(tcp::handle::AdapterHandle, RsdHandshake));
+    tokio::task::yield_now().await;
+    assert_eq!(REQUESTS.load(SeqCst), 7);
+    let fresh = skydive_launch_begin(2);
+    assert_ne!(fresh, 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(fresh, true), 1);
+    assert_eq!(REQUESTS.load(SeqCst), 8);
+    replacement.abort();
+    let _ = replacement.await;
+}
+
+static PASTES: AtomicUsize = AtomicUsize::new(0);
+async fn stage_text(_: &mut tcp::handle::AdapterHandle, _: &mut RsdHandshake, id: u64, text: &str) -> Result<(), ()> {
+    assert_eq!(text, "Café 東京 👋");
+    PASTES.fetch_add(1, SeqCst);
+    quick_launch::finish(id, 1);
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    Ok(())
 }

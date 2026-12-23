@@ -1,7 +1,31 @@
+import AVFAudio
+import Combine
+import NetworkExtension
 import SwiftUI
 import UserNotifications
 import SafariServices
 import UniformTypeIdentifiers
+
+private struct ReplyVolumeWarning: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var muted = AVAudioSession.sharedInstance().outputVolume == 0
+
+    var body: some View {
+        VStack {
+            if muted {
+                Label("Turn up the volume to hear replies.", systemImage: "speaker.slash.fill")
+                    .font(.footnote)
+                    .accessibilityIdentifier("spokenRepliesMuted")
+                    .padding(.bottom, 8)
+            }
+        }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume)
+            .map { $0 == 0 }.removeDuplicates().receive(on: DispatchQueue.main)) { muted = $0 }
+        .onChange(of: phase) { _, next in
+            if next == .active { muted = AVAudioSession.sharedInstance().outputVolume == 0 }
+        }
+    }
+}
 
 private struct ApprovalPage: Identifiable {
     let url: URL
@@ -22,24 +46,43 @@ private struct PresentedReply: Identifiable {
 }
 
 struct GlideHome: View {
+    @State private var vpnChoice = VPNChoice(.session)
     @State private var model = ProbeModel()
     @State private var account = GlideAccount()
     @State private var live = GlideLive()
+    @State private var sharingGuide = false
+    @State private var continueFromGuide = false
+    @AppStorage("glide.sawSharingGuide") private var sawGuide = false
     @AppStorage("glide.connectedOnce") private var returning = false
     @State private var reconnect: Task<Void,Never>?
-    private var canStart: Bool { returning || model.phoneReady }
+    @State private var cellularStep: CellularStartup?
+    @State private var cellularMessage = ""
+    @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
+    private var hasPhone: Bool { returning || model.phoneReady }
+    private var canStart: Bool { recovery == .none && hasPhone }
+    private var resumingSetup: Bool {
+        recovery != .none && account.signedIn && !account.busy && !account.checkingAccess &&
+        !needsInitialCheck && !account.skydiveAccessDenied && !account.needsAccessDecision &&
+        !live.active && reconnect == nil && cellularStep == nil && !showVPNWarning
+    }
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
+    @State private var showSignInDetails = false
     @State private var showNotifications = false
     @State private var returnedFromSession = false
     @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
     @State private var setup = false
+    @State private var localTest = false
+    @State private var restoreFailed = false
     @State private var finishingSetup = false
-    @State private var authorize = false
+    private var choosingLogin: Bool { !account.signedIn && !account.busy }
+    private var connectedBeforeSetup: Bool {
+        account.signedIn && !hasPhone && recovery == .none && account.availability == .available && !account.checkingAccess &&
+        !account.skydiveAccessDenied && !account.needsAccessDecision && !live.active && reconnect == nil
+    }
     @State private var confirmAccountSwitch = false
     @State private var page: ApprovalPage?
-    @State private var usingCode = false
     @State private var copied = false
     @AppStorage("skydive.shareConsent.v2") private var shortcutConsent = false
     @State private var share = false
@@ -59,21 +102,34 @@ struct GlideHome: View {
     }
 
     private func checkAccess(_ source: SkyPhoneAnalytics.AccessSource) async {
+        let after403 = account.requiresAccessRecheck
         if let result = await account.checkAccess() {
             if source == .retry { live.clearSessionMessage() }
-            SkyPhoneAnalytics.accessChecked(result,source:source)
+            SkyPhoneAnalytics.accessChecked(result,source:source,failure:account.accessFailure,after403:after403)
         }
     }
 
     private func recheckDeniedAccess() async {
         guard let result = await account.recheckDeniedAccess() else { return }
-        if result == .available { live.clearSessionMessage() }
-        SkyPhoneAnalytics.denialRechecked(result)
+        live.clearSessionMessage()
+        SkyPhoneAnalytics.denialRechecked(result,failure:account.accessFailure)
     }
 
     private var showVPNWarning: Bool {
-        model.possibleVPNConflict && !account.needsAccessDecision && account.signedIn && !account.skydiveAccessDenied &&
-        !live.active && !account.busy && reconnect == nil && canStart && problem.isEmpty
+        model.chatGPTUnreachable && !account.needsAccessDecision && !account.skydiveAccessDenied &&
+        !account.checkingAccess && !needsInitialCheck &&
+        !live.active && !account.busy && reconnect == nil && hasPhone && problem.isEmpty
+    }
+
+    // A normal Stop or hangup clears the session message. Keep access and
+    // VPN recovery focused on their own actions, even after an earlier failure.
+    private var offerSessionTest: Bool {
+        guard hasPhone, account.signedIn, !account.busy, !account.checkingAccess,
+              !needsInitialCheck, !account.skydiveAccessDenied, !account.needsAccessDecision,
+              !account.requiresAccessRecheck, !showVPNWarning, cellularStep == nil,
+              !live.active, reconnect == nil, !setup else { return false }
+        if recovery != .none { return recovery == .verification }
+        return problem.isEmpty ? !live.message.isEmpty : restoreFailed
     }
 
     private var accessConfirmation: some View {
@@ -86,7 +142,7 @@ struct GlideHome: View {
     private var skipArrival: Bool {
         account.checkingAccess || account.availability != nil ||
         reduceMotion || textSize.isAccessibilitySize || showsReply || live.active ||
-        reconnect != nil || settings || setup || share || authorize || SkydiveLaunch.shared.pending != nil
+        reconnect != nil || settings || setup || share || SkydiveLaunch.shared.pending != nil
     }
 
     private var title: String {
@@ -94,6 +150,7 @@ struct GlideHome: View {
         if live.connected {
             if let issue = live.issue { return issue.title }
             if live.paused { return "Paused" }
+            if live.speech.playing { return "Speaking" }
             if live.quietInput { return "No sound detected" }
             if let note = live.note {
                 switch note.kind {
@@ -107,28 +164,35 @@ struct GlideHome: View {
         }
         if live.active { return "Connecting…" }
         if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
-        if !account.signedIn { return "Talk to your iPhone" }
+        if showVPNWarning { return "Check your connection" }
+        if !account.signedIn { return "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
+        if resumingSetup { return "Finish phone setup" }
+        if connectedBeforeSetup { return "ChatGPT connected" }
         if account.skydiveAccessDenied { return "Session declined" }
         if account.availability == .unavailable { return "Skydive unavailable" }
         if account.needsAccessDecision { return "Couldn’t verify access" }
-        if showVPNWarning { return "Check your connection" }
         return canStart ? "Ready to dive?" : "Connect this iPhone"
     }
     private var subtitle: String {
         if reconnect != nil { return "Keep your iPhone upright while SkyPhone connects." }
+        if showVPNWarning { return model.vpnRecoveryHint }
+        if resumingSetup { return recovery.guidance }
         if let issue = live.issue { return issue.hint }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
             if account.code.isEmpty { return "Finish signing in with OpenAI." }
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
         }
-        if !account.signedIn { return "Use your voice to navigate apps." }
+        if !account.signedIn {
+            return canStart ? "Choose the account you want to use with SkyPhone." : "Sign in to check your Skydive access."
+        }
+        if connectedBeforeSetup { return "Set up phone control to start using voice commands." }
         if account.checkingAccess || needsInitialCheck { return "Your screen and microphone are off." }
         if account.skydiveAccessDenied {
             switch account.denialCheck {
             case .unavailable: return "Skydive isn’t available for this account right now. Switch accounts or check again later."
-            case .unknown: return "Couldn’t verify Skydive access. Check your connection and try again."
+            case .unknown: return account.accessFailure?.hint ?? "Couldn’t verify Skydive access. Check your connection and try again."
             case .saveFailed: return "Couldn’t save the access check. Unlock your iPhone and try again."
             default: return "ChatGPT declined this session (HTTP 403). Check Skydive access again or switch accounts."
             }
@@ -136,16 +200,14 @@ struct GlideHome: View {
         if account.availability == .unavailable {
             return "Skydive isn’t available for this ChatGPT account right now. Switch accounts or check again later."
         }
+        if account.needsAccessDecision, let failure = account.accessFailure { return failure.hint }
         if account.requiresAccessRecheck {
             return "ChatGPT refused the session (HTTP 403). Try a network where ChatGPT works, then check access again."
         }
         if account.needsAccessDecision {
             return "Check your connection and try again. If you continue, SkyPhone will verify access when you start a session."
         }
-        if showVPNWarning {
-            return "ChatGPT stopped responding when SkyPhone’s local VPN connected. It may have replaced another VPN. Try a network where ChatGPT works without one."
-        }
-        return canStart ? "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI." : "Set up screen sharing and touch control."
+        return canStart ? "ChatGPT can hear you and see your screen during a session." : "Set up screen sharing and touch control."
     }
     private var showsReply: Bool {
         live.active && live.note != nil && live.issue == nil && !live.quietInput && !live.paused
@@ -154,30 +216,56 @@ struct GlideHome: View {
     private var actionTitle: String {
         if reconnect != nil { return "Cancel" }
         if account.busy { return "Cancel sign-in" }
-        if !account.signedIn { return "Connect ChatGPT" }
+        if !account.signedIn { return "Continue with ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking access…" }
         if account.skydiveAccessDenied { return "Check access again" }
         if account.availability == .unavailable { return "Switch ChatGPT account" }
         if account.needsAccessDecision { return "Check again" }
-        return canStart ? "Start session" : "Set up phone control"
+        if recovery != .none { return "Resume setup" }
+        return canStart ? "Start sharing" : "Set up phone control"
     }
 
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
-        guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
+        guard cellularStep == nil, !live.active, reconnect == nil, !account.busy, !setup, !localTest,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         if settings {
             settings = false
-            problem = "Settings closed. Tap Start session when you’re ready."
+            problem = canStart ? "Settings closed. Tap Start sharing when you’re ready." : ""
             return
         }
         beginSharing(fromShortcut:true)
     }
 
+    private func startLogin(usingCode: Bool) {
+        guard choosingLogin, login == nil else { return }
+        SkyPhoneAnalytics.gate(.signInPrompt)
+        problem = ""
+        login = Task { @MainActor in
+            defer { login = nil }
+            copied = false
+            SkyPhoneAnalytics.gate(.login, codeLogin:usingCode)
+            do {
+                if usingCode { try await account.login() }
+                else { try await account.browserLogin(browser: SharedBrowser.current()) }
+                SkyPhoneAnalytics.gate(.signedIn, codeLogin:usingCode)
+                await checkAccess(usingCode ? .code : .browser)
+            } catch {
+                let cancelled = Task.isCancelled || error is CancellationError
+                SkyPhoneAnalytics.gate(.blocked, reason:cancelled ? .signInCancelled : .signInFailed, codeLogin:usingCode)
+                if !cancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+
     private func beginSharing(fromShortcut: Bool) {
-        if !account.signedIn { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = false; authorize = true }
+        // Check access on the current network before starting phone or VPN setup.
+        if !account.signedIn {
+            // A shortcut may surface login but must never initiate authorization.
+            if !fromShortcut { startLogin(usingCode:false) }
+        }
         else if account.checkingAccess || needsInitialCheck { return }
         else if account.skydiveAccessDenied {
             guard !fromShortcut else { return }
@@ -185,14 +273,90 @@ struct GlideHome: View {
         }
         else if account.availability == .unavailable { confirmAccountSwitch = true }
         else if account.needsAccessDecision { Task { await checkAccess(.retry) } }
-        else if !canStart { setup = true }
+        else if !canStart { problem = ""; setup = true }
         else if fromShortcut && !shortcutConsent { SkyPhoneAnalytics.gate(.share); share = true }
         else { startSession() }
     }
 
+    private func cancelCellularStartup() {
+        reconnect?.cancel()
+        cellularStep = nil
+        problem = "If you went offline, turn off Airplane Mode or turn Cellular Data back on."
+        if reconnect == nil && !model.closing && !live.active && (model.hasSession || model.discoveryActive) {
+            reconnect = Task { @MainActor in
+                defer { reconnect = nil }
+                await model.stop()
+            }
+        }
+    }
+
+    private func continueCellularStartup() {
+        guard let step = cellularStep, reconnect == nil, phase == .active, !live.active else { return }
+        cellularMessage = ""
+        reconnect = Task { @MainActor in
+            defer { reconnect = nil }
+            let path = await CellularStartup.Path.sample()
+            guard !Task.isCancelled, cellularStep == step else {
+                if !model.closing && !live.active { await model.stop() }
+                return
+            }
+            guard phase == .active else { return }
+            guard step.accepts(path) else {
+                cellularMessage = step == .pause
+                    ? "Stay in Airplane Mode with Wi-Fi off, or turn off Cellular Data. Then retry."
+                    : "Once you’re back online, tap Start sharing again."
+                return
+            }
+            guard account.signedIn, !account.checkingAccess, !account.busy,
+                  !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck,
+                  !model.backgrounded, !live.active else {
+                cellularStep = nil
+                problem = "If you went offline, turn off Airplane Mode or turn Cellular Data back on."
+                if !model.closing && !live.active { await model.stop() }
+                return
+            }
+
+            if step == .resume {
+                cellularStep = nil
+                guard model.readyToStream, model.localConnection.status == .connected else {
+                    restoreFailed = true
+                    problem = "Phone control was interrupted. Tap Start sharing to reconnect."
+                    if !model.closing { await model.stop() }
+                    return
+                }
+                if path == .cellular { model.allowCellularRestart() }
+                model.checkVPNReachability()
+                let meter = Task { await account.usage() }
+                live.start(model,account,meter:meter,tappedAt:ProcessInfo.processInfo.systemUptime)
+                return
+            }
+
+            // Restore only the previously approved local route. Never prompt
+            // for a different VPN or launch voice during the offline step.
+            do {
+                guard model.localConnection.status == .connected else { throw GlideReconnectError.tunnel }
+                try await model.restorePhone()
+                guard !Task.isCancelled, phase == .active, !model.backgrounded,
+                      cellularStep == .pause, model.readyToStream else { throw CancellationError() }
+                cellularStep = .resume
+            } catch {
+                cellularStep = nil
+                problem = "Turn off Airplane Mode or turn Cellular Data back on. Join Wi-Fi and try again."
+                if !model.closing && !live.active { await model.stop() }
+            }
+        }
+    }
+
     private func startSession(checkNotifications: Bool = true) {
+        guard cellularStep == nil, canStart else { return }
+        if !sawGuide {
+            sharingGuide = true
+            return
+        }
         guard reconnect == nil, !live.active, account.signedIn, !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         problem = ""
+        restoreFailed = false
+        live.clearSessionMessage()
         reconnect = Task { @MainActor in
             defer { reconnect = nil }
             if checkNotifications && alwaysNotify {
@@ -208,7 +372,15 @@ struct GlideHome: View {
             do {
                 guard !Task.isCancelled else { return }
                 let meter = Task { await account.usage() }
-                do { try await model.restorePhone() }
+                do {
+                    if try await !model.resumeCellularLink() {
+                        try await model.restorePhone {
+                            let accepted = await vpnChoice.confirm()
+                            if !accepted && !Task.isCancelled { recovery = .vpn }
+                            return accepted
+                        }
+                    }
+                }
                 catch { meter.cancel(); throw error }
                 guard !Task.isCancelled, phase == .active, !model.backgrounded,
                       account.signedIn, !account.skydiveAccessDenied else {
@@ -218,25 +390,40 @@ struct GlideHome: View {
                 }
                 live.start(model,account,meter:meter,tappedAt:tap)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 SkyPhoneAnalytics.gate(.blocked, reason:.restoreFailed)
+                defer { restoreFailed = !problem.isEmpty && !Task.isCancelled }
                 if let issue = error as? DiscoveryIssue {
-                    problem = issue.guidance
+                    if issue == .verificationFailed,
+                       let id = UserDefaults.standard.string(forKey:"glide.lastPhone"),
+                       CellularStartup.eligible(await model.verification(for:id)?.1),
+                       await CellularStartup.Path.sample() == .cellular,
+                       !Task.isCancelled, phase == .active, !model.backgrounded,
+                       model.localConnection.status == .connected, !live.active {
+                        cellularMessage = ""
+                        cellularStep = .pause
+                        return
+                    }
+                    // Only persist a failure after ruling out cellular recovery.
+                    guard !Task.isCancelled else { return }
+                    if let step = PhoneSetupRecovery(issue:issue) { recovery = step }
+                    else { problem = issue.guidance }
                     return
                 }
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
-                case .tunnel: problem = "SkyPhone couldn’t start its local VPN. Check for another active VPN and try again."
+                case .tunnel: recovery = .vpn
                 case .network: problem = "Check Wi-Fi and SkyPhone’s Local Network permission, then try again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
                 default:
                     switch model.lastFailure {
-                    case .needsPairing, .corruptPairingRecord, .peerAuthenticationFailed:
+                    case .peerAuthenticationFailed, .pairingRejected: recovery = .pairAgain
+                    case .needsPairing, .corruptPairingRecord:
                         problem = "SkyPhone couldn’t verify your pairing. Open Settings, then Phone control to pair again."
                     case .developerImageUnavailable, .developerImageIncompatible:
                         problem = "Open Settings → Phone control → Reconnect → Prepare iPhone to install the developer image."
                     case .developerModeDisabled: problem = "Turn on Developer Mode in Settings under Privacy & Security."
-                    case .secureConnectionFailed: problem = "SkyPhone couldn’t open a secure connection. Keep your iPhone unlocked with Wi-Fi on and tap Start to retry."
+                    case .secureConnectionFailed: recovery = .verification
                     case .deviceLocked: problem = "Unlock this iPhone and try again."
                     default: problem = "SkyPhone couldn’t reach this iPhone. Check Wi-Fi and tap Start to retry."
                     }
@@ -272,7 +459,7 @@ struct GlideHome: View {
                 }
             }
             Button {
-                live.stop()
+                live.stop(allowCellularRestart:true)
             } label: {
                 Label("Stop",systemImage:"stop.fill")
                     .font(.subheadline.weight(.semibold))
@@ -290,6 +477,8 @@ struct GlideHome: View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
             let replySpacing = compact ? 20.0 : min(56,geo.size.height * 0.07)
+            let prioritizeVPNCheck = showVPNWarning && account.signedIn && model.possibleVPNConflict
+            let primaryTitle = prioritizeVPNCheck ? (model.checkingVPN ? "Checking…" : "Check again") : actionTitle
             let content = VStack(spacing:0) {
                 HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("SkyPhone") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
@@ -298,6 +487,11 @@ struct GlideHome: View {
                             Button { inbox.open() } label: {
                                 Image(systemName:"bubble.left.and.text.bubble.right").font(.title3).padding(12)
                             }.accessibilityLabel("Replies").padding(.top,14).disabled(reconnect != nil)
+                        } else if choosingLogin {
+                            Button { showSignInDetails = true } label: {
+                                Image(systemName:"info.circle").font(.title3)
+                                    .frame(width:44,height:44).contentShape(Rectangle())
+                            }.accessibilityLabel("About sign-in").padding(.top,14)
                         }
                     }
                     .overlay(alignment:.topTrailing) {
@@ -322,12 +516,17 @@ struct GlideHome: View {
                         }.accessibilityHidden(true)
                 } else {
                     SkydiveBloom(size:d,listening:live.streaming,
-                                 visible:!setup && !settings && page == nil && !share && !authorize && !confirmAccountSwitch)
+                                 visible:!setup && !settings && page == nil && !share && !account.busy && !confirmAccountSwitch)
                         .scaleEffect(reduceMotion ? 1 : (live.streaming ? 1.055 : (live.active || reconnect != nil ? 0.96 : 1)))
                         .animation(reduceMotion ? nil : .spring(duration:0.45,bounce:0.19),value:live.streaming)
                         .animation(reduceMotion ? nil : .easeInOut(duration:0.22),value:live.active || reconnect != nil)
                         .overlay(alignment:.bottomTrailing) {
-                            if (account.skydiveAccessDenied || account.availability == .unavailable) && !live.active {
+                            if connectedBeforeSetup {
+                                Image(systemName:"checkmark.circle.fill")
+                                    .symbolRenderingMode(.palette).foregroundStyle(.white,Color(red:0.05,green:0.54,blue:0.35))
+                                    .font(.system(size:d * 0.27)).padding(3).background(.white,in:Circle())
+                                    .accessibilityHidden(true)
+                            } else if (account.skydiveAccessDenied || account.availability == .unavailable) && !live.active {
                                 let badgeSize = d * 0.23
                                 Image(systemName:"xmark")
                                     .font(.system(size:badgeSize * 0.39,weight:.bold))
@@ -371,18 +570,6 @@ struct GlideHome: View {
                             }
                             .frame(maxHeight:geo.size.height * 0.26)
                         }
-                    } else if !canStart && account.availability == .available && !account.skydiveAccessDenied &&
-                                !live.active && reconnect == nil {
-                        // Keep the setup button stationary as the confirmation fades.
-                        ZStack {
-                            subtitleText.opacity(showAccessConfirmation ? 0 : 1)
-                                .accessibilityHidden(showAccessConfirmation)
-                            accessConfirmation
-                                .scaleEffect(reduceMotion || showAccessConfirmation ? 1 : 0.95)
-                                .opacity(showAccessConfirmation ? 1 : 0)
-                                .accessibilityHidden(!showAccessConfirmation)
-                        }
-                        .allowsHitTesting(false)
                     } else {
                         subtitleText
                     }
@@ -422,33 +609,47 @@ struct GlideHome: View {
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
                     else if showVPNWarning {
-                        Button { model.checkVPNReachability() } label: {
-                            Label(model.checkingVPN ? "Checking…" : "Check again",systemImage:"arrow.clockwise")
-                                .font(.subheadline.weight(.semibold)).frame(minHeight:44)
-                        }.disabled(model.checkingVPN).padding(.top,8)
+                        VPNRecoveryActions(model:model, showCheckAgain: !prioritizeVPNCheck) {
+                            model.clearVPNWarning()
+                            model.localConnection.disconnect()
+                            Task { await model.stop() }
+                        }
                     }
-                    else if !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
+                    else if !resumingSetup && !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
                     }
                 }
                 Spacer(minLength:compact ? 16 : 40)
+                if connectedBeforeSetup || resumingSetup {
+                    Label("Your screen and microphone are off.",systemImage:"lock.fill")
+                        .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.bottom,20)
+                }
+                if live.speech.playing {
+                    Button("Stop speaking") { live.speech.interrupt() }.frame(minHeight:44)
+                } else if !live.active && account.signedIn && canStart && reconnect == nil && !showVPNWarning &&
+                    !account.skydiveAccessDenied && !account.needsAccessDecision && !account.requiresAccessRecheck {
+                    SpeakRepliesSwitch(speech: live.speech)
+                    if live.speech.enabled { ReplyVolumeWarning() }
+                }
                 if live.active {
+                    if live.speech.enabled { ReplyVolumeWarning() }
                     sessionControls
                 } else {
                     Button {
-                        if let reconnect { SkyPhoneAnalytics.gate(.blocked, reason:.restoreCancelled); reconnect.cancel() }
+                        if prioritizeVPNCheck { model.checkVPNReachability() }
+                        else if let reconnect { SkyPhoneAnalytics.gate(.blocked, reason:.restoreCancelled); reconnect.cancel() }
                         else if account.busy { login?.cancel() }
                         else { beginSharing(fromShortcut:false) }
                     } label: {
                         HStack(spacing:10) {
-                            if account.skydiveAccessDenied {
+                            if prioritizeVPNCheck || account.skydiveAccessDenied {
                                 Image(systemName:"arrow.clockwise").font(.title3.weight(.semibold))
                             } else if account.availability == .unavailable {
                                 Image(systemName:"person.crop.circle").font(.title3.weight(.semibold))
                             } else if reconnect == nil && !account.busy && !account.needsAccessDecision && account.signedIn && canStart {
                                 Image(systemName:"waveform").font(.title3.weight(.semibold))
                             }
-                            Text(actionTitle).font(.headline)
+                            Text(primaryTitle).font(.headline)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal,20).padding(.vertical,15)
@@ -461,8 +662,11 @@ struct GlideHome: View {
                         }
                         .contentShape(Capsule())
                     }.buttonStyle(.plain).frame(maxWidth:380)
-                    .disabled(account.checkingAccess || needsInitialCheck)
-                    if account.skydiveAccessDenied && !account.checkingAccess && !account.busy {
+                    .disabled(account.checkingAccess || needsInitialCheck || (prioritizeVPNCheck && model.checkingVPN))
+                    if prioritizeVPNCheck {
+                        Button("Try anyway") { beginSharing(fromShortcut:false) }
+                            .frame(minHeight:44)
+                    } else if account.skydiveAccessDenied && !account.checkingAccess && !account.busy {
                         Button("Switch ChatGPT account") {
                             SkyPhoneAnalytics.gate(.blocked, reason:.accessDenied)
                             confirmAccountSwitch = true
@@ -471,7 +675,10 @@ struct GlideHome: View {
                         if account.availability == .unavailable {
                             Button("Check again") { Task { await checkAccess(.retry) } }
                                 .frame(minHeight:44)
-                        } else if !account.requiresAccessRecheck {
+                        } else if account.requiresAccessRecheck || account.accessFailure == .unauthorized {
+                            Button("Switch ChatGPT account") { confirmAccountSwitch = true }
+                                .frame(minHeight:44)
+                        } else {
                             Button("Continue without checking") {
                                 account.continueWithoutCheck()
                                 if !canStart { setup = true }
@@ -479,24 +686,36 @@ struct GlideHome: View {
                         }
                     }
                 }
-                if !live.active && !account.busy && !account.signedIn {
-                    Button("Sign in with a code instead") { SkyPhoneAnalytics.gate(.signInPrompt); usingCode = true; authorize = true }
-                        .font(.subheadline).padding(.top,16)
+                if !live.active && choosingLogin {
+                    Button("Sign in with a code instead") { startLogin(usingCode:true) }
+                        .font(.subheadline).frame(minHeight:44).padding(.top,8)
+                    if canStart {
+                        Button("Test phone control") { localTest = true }.frame(minHeight:44)
+                    }
+                } else if offerSessionTest {
+                    Button("Test phone control") { self.localTest = true }
+                        .frame(minHeight:44)
+                        .accessibilityIdentifier("session.testPhoneControl")
+                } else if connectedBeforeSetup {
+                    Button("Use a different account") { confirmAccountSwitch = true }.frame(minHeight:44)
+                }
+                if !live.active && reconnect == nil && account.signedIn && canStart {
+                    Button("How to share your screen") { sharingGuide = true }.font(.footnote)
                 }
                 if live.streaming {
-                    Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
+                    Label(live.speech.speakerMuted ? "Sharing screen · Microphone paused" : "Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
                 } else if !live.active && account.signedIn && canStart && reconnect == nil && !account.skydiveAccessDenied && !account.needsAccessDecision {
                     if showAccessConfirmation && live.issue == nil && !showVPNWarning {
                         accessConfirmation.padding(.top,18).transition(.opacity)
                     } else {
-                        Text(live.issue == nil && !showVPNWarning ? "Pause or stop anytime" : "Starting a session shares your microphone and entire screen, including visible notifications, with OpenAI.").font(.footnote).foregroundStyle(ink.opacity(0.67))
+                        Text(live.issue == nil && !showVPNWarning ? "Pause or stop anytime" : "ChatGPT can hear you and see your screen during a session.").font(.footnote).foregroundStyle(ink.opacity(0.67))
                             .padding(.top,18)
                     }
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
-            if account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
+            if offerSessionTest || choosingLogin || resumingSetup || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
                 ScrollView { content.frame(minHeight:geo.size.height) }
                     .scrollBounceBehavior(.basedOnSize)
             } else {
@@ -521,6 +740,39 @@ struct GlideHome: View {
         .multilineTextAlignment(.center).foregroundStyle(ink).tint(blue)
         .background(LinearGradient(colors:[Color(red:0.88,green:0.94,blue:1),Color(red:0.98,green:0.99,blue:1)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
         .preferredColorScheme(.light)
+        .accessibilityHidden(vpnChoice.presented || cellularStep != nil)
+        .allowsHitTesting(!vpnChoice.presented && cellularStep == nil)
+        .overlay {
+            if let cellularStep {
+                CellularStartupView(step:cellularStep, working:reconnect != nil, message:cellularMessage,
+                                    cancel:cancelCellularStartup, proceed:continueCellularStartup)
+                    .task(id:cellularStep) {
+                        // Do not hold a local screen session indefinitely if the
+                        // owner walks away before turning data back on.
+                        guard cellularStep == .resume else { return }
+                        do { try await Task.sleep(for:.seconds(90)) } catch { return }
+                        guard !Task.isCancelled, self.cellularStep == .resume else { return }
+                        cancelCellularStartup()
+                    }
+            } else if vpnChoice.presented {
+                NavigationStack {
+                    VPNConflictScreen(offerDownload: false) { allow in
+                        vpnChoice.resolve(allow && phase == .active)
+                    }
+                }
+            }
+        }
+        .onChange(of: phase) { _, next in
+            if next != .active { model.endCellularRestart() }
+            if next == .background {
+                vpnChoice.resolve(false)
+                if cellularStep != nil { cancelCellularStartup() }
+            }
+        }
+        .onDisappear {
+            vpnChoice.resolve(false)
+            if cellularStep != nil { cancelCellularStartup() }
+        }
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
         .onOpenURL { url in
@@ -531,12 +783,37 @@ struct GlideHome: View {
         }
         .onChange(of:account.signedIn) { _, signedIn in
             if !signedIn {
+                restoreFailed = false
                 inbox.presented = false
                 inbox.clear()
                 live.clearSessionMessage()
+                model.endCellularRestart()
             }
         }
+        .sheet(isPresented:$sharingGuide, onDismiss:{
+            guard continueFromGuide else { return }
+            continueFromGuide = false
+            guard phase == .active && !live.active else { return }
+            sawGuide = true
+            beginSharing(fromShortcut:false)
+        }) {
+            SharingGuide { continueFromGuide = true }
+        }
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
+        .sheet(isPresented:$showSignInDetails) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:18) {
+                        Text("SkyPhone is an unofficial app. OpenAI may ask you to approve Codex access.")
+                        Text("SkyPhone checks your Skydive access and saves your sign-in in Keychain until you sign out.")
+                        Text("Signing in doesn’t share your screen or turn on your microphone.")
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(24)
+                }
+                .navigationTitle("About sign-in").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { showSignInDetails = false } }
+            }.presentationBackground(Color(uiColor:.systemBackground))
+            .presentationDetents([.medium,.large])
+        }
         .sheet(item:$expandedReply) { reply in
             NavigationStack {
                 ScrollView {
@@ -564,12 +841,13 @@ struct GlideHome: View {
             SkydiveSettings(model:model,account:account,live:live)
                 .onDisappear { if !account.signedIn { problem = "" } }
         }
+        .sheet(isPresented:$localTest) { PhoneTapCheck(model:model) }
         .sheet(isPresented:$setup,onDismiss:{ finishingSetup = false }) {
             NavigationStack {
                 if finishingSetup {
                     NotificationSetup { setup = false }
                 } else {
-                    PhoneSetup(model:model,continueToNotifications:{ finishingSetup = true })
+                    PhoneSetup(model:model,continueToNotifications:account.signedIn ? { finishingSetup = true } : nil)
                 }
             }
         }
@@ -583,27 +861,6 @@ struct GlideHome: View {
             if account.browserURL != nil { login?.cancel() }
         }) { browser in
             ApprovalBrowser(url:browser.url).ignoresSafeArea()
-        }
-        .alert("Connect ChatGPT?",isPresented:$authorize) {
-            Button("Continue") {
-                problem = ""
-                login = Task {
-                    copied = false
-                    SkyPhoneAnalytics.gate(.login, codeLogin:usingCode)
-                    do {
-                        if usingCode { try await account.login() }
-                        else { try await account.browserLogin() }
-                        SkyPhoneAnalytics.gate(.signedIn, codeLogin:usingCode)
-                        await checkAccess(usingCode ? .code : .browser)
-                    } catch {
-                        SkyPhoneAnalytics.gate(.blocked, reason:Task.isCancelled ? .signInCancelled : .signInFailed, codeLogin:usingCode)
-                        if !Task.isCancelled { problem = error.localizedDescription }
-                    }
-                }
-            }
-            Button("Cancel",role:.cancel) { SkyPhoneAnalytics.gate(.blocked, reason:.signInCancelled) }
-        } message: {
-            Text("Sign in on OpenAI’s page. You may see Codex access. This client is unofficial and saves your sign-in in this iPhone’s Keychain until you sign out. SkyPhone checks Skydive availability after sign-in. Your screen and microphone stay off.")
         }
         .alert("Switch ChatGPT account?",isPresented:$confirmAccountSwitch) {
             Button("Sign out",role:.destructive) {
@@ -631,7 +888,7 @@ struct GlideHome: View {
             Button("Start listening") { SkyPhoneAnalytics.gate(.consent); shortcutConsent = true; startSession() }
             Button("Cancel",role:.cancel) { SkyPhoneAnalytics.gate(.blocked, reason:.sharingCancelled) }
         } message: {
-            Text("This and future shortcut runs will share your microphone and entire screen, including visible notifications, with OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
+            Text("Each shortcut run asks you to approve screen sharing. Once approved, OpenAI receives your microphone and entire screen, including visible notifications, until you pause or stop.")
         }
         .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }
         .onChange(of:phase,initial:true) { _, phase in
@@ -647,6 +904,11 @@ struct GlideHome: View {
                 }
             }
         }
+        // SwiftUI may publish .inactive after the process has already
+        // backgrounded. Request at UIKit's earlier edge when possible.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            if model.pairing { model.prepareForSettings() }
+        }
         .onChange(of:phase) { _, phase in
             if phase == .background {
                 resumeAfterNotifications = false
@@ -656,7 +918,7 @@ struct GlideHome: View {
             }
             if phase == .active {
                 account.restoreIfNeeded()
-                if model.possibleVPNConflict { model.checkVPNReachability() }
+                if model.chatGPTUnreachable { model.checkVPNReachability() }
             }
             if phase == .inactive && model.pairing {
                 model.prepareForSettings()
@@ -680,31 +942,17 @@ private struct SkydiveSettings: View {
     let live: GlideLive
     @Environment(\.dismiss) private var dismiss
     @AppStorage("skydive.shareConsent.v2") private var shortcutConsent = false
-    @State private var checkingPhone = false
-    @State private var screenCheck = ""
     @State private var confirmSignOut = false
     @State private var enteringReviewCode = false
     @State private var incorrectReviewCode = false
     @State private var reviewCode = ""
     private let configuredReviewCode = Bundle.main.object(forInfoDictionaryKey: "SkyPhoneReviewCode") as? String ?? ""
 
-    private func runPhoneCheck() async {
-        defer { checkingPhone = false }
-        screenCheck = "Checking screen capture…"
-        do {
-            try await model.restorePhone()
-            try Task.checkCancellation()
-            screenCheck = "Screen capture is working."
-        } catch {
-            screenCheck = "Couldn’t connect. Check Phone control and try again."
-        }
-        if !model.closing && (model.hasSession || model.connecting) { await model.stop() }
-    }
     @State private var logoutError = false
     @State private var destination: Destination?
     @AppStorage("glide.connectedOnce") private var returning = false
     private enum Destination: String, Identifiable {
-        case phone, usage, reviewerDemo
+        case phone, usage, reviewerDemo, tapCheck
         var id: String { rawValue }
     }
 
@@ -778,33 +1026,27 @@ private struct SkydiveSettings: View {
                         settingLabel("Test microphone", icon: "mic.fill", color: .pink)
                     }
                     .disabled(live.active)
-                    Button { checkingPhone = true } label: {
-                        HStack {
-                            settingLabel("Test phone control", icon: "iphone.gen3.radiowaves.left.and.right", color: .blue)
-                            if checkingPhone {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "play.fill").font(.footnote).foregroundStyle(.blue)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                    Button { destination = .tapCheck } label: {
+                        settingLabel("Test phone control", icon: "iphone.gen3.radiowaves.left.and.right", color: .blue, disclosure: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(live.active)
-                    if !screenCheck.isEmpty {
-                        Label(screenCheck,systemImage:"iphone").font(.subheadline)
-                    }
                 } header: {
                     Text("Device checks")
                 } footer: {
-                    Text("Test phone control checks screen capture over the local VPN without starting a ChatGPT session.")
+                    Text("Test screen capture and one tap inside SkyPhone over the local VPN. No ChatGPT session is started.")
+                }
+                Section("Clipboard") {
+                    Text("To paste longer text or emoji, SkyPhone saves what you copied briefly on this iPhone. It tries to put it back unless you copy something new.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 if account.signedIn {
                     if shortcutConsent {
                         Section {
                             Button("Ask next time I use the shortcut") { shortcutConsent = false }
                         } footer: {
-                            Text("This only affects the Start SkyPhone shortcut. Tapping Start session still starts sharing immediately.")
+                            Text("This only affects the Start SkyPhone shortcut. You still approve screen sharing each time.")
                         }
                     }
                     Section {
@@ -860,16 +1102,14 @@ private struct SkydiveSettings: View {
                     .background(Color(uiColor: .systemGroupedBackground))
                     .ignoresSafeArea()
             }
-            .disabled(checkingPhone)
-            .interactiveDismissDisabled(checkingPhone)
-            .task(id:checkingPhone) { if checkingPhone { await runPhoneCheck() } }
             .navigationTitle("Settings")
-            .toolbar { Button("Done") { dismiss() }.disabled(checkingPhone) }
+            .toolbar { Button("Done") { dismiss() } }
             .sheet(item:$destination) { item in
                 switch item {
                 case .phone: NavigationStack { PhoneSetup(model:model) }
                 case .usage: RunDetails(diagnostics:live.diagnostics,account:account)
                 case .reviewerDemo: ReviewerDemo(model:model)
+                case .tapCheck: PhoneTapCheck(model: model)
                 }
             }
             .alert("Enter review code",isPresented:$enteringReviewCode) {
@@ -1093,5 +1333,184 @@ private struct RunEventRow: View {
                 if let delay = action.queueMs, delay > 0 { Text("Queued for \(delay) ms") }
             }
         }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct PhoneTapCheck: View {
+    @State private var vpnChoice = VPNChoice(.tap)
+    @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
+    @AppStorage("glide.lastPhone") private var lastPhone: String?
+    let model: ProbeModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var target = ProbeTargetControl()
+    @State private var running = false
+    @State private var passed = false
+    @State private var status = ""
+    @State private var interrupted = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    ProbeTargetButton(control: target, activated: passed, usesBloom: true) {
+                        if running { model.testTargetActivated() }
+                    }
+                    .frame(width: 148, height: 148)
+                    .overlay(alignment: .bottomTrailing) {
+                        if passed {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 42))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .green)
+                                .transition(.scale.combined(with: .opacity))
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.3), value: passed)
+                    VStack(spacing: 8) {
+                        Text(passed ? "Test passed" : "Check screen and touch")
+                            .font(.title.bold())
+                        if !passed {
+                            Text(running ? "SkyPhone reads this code automatically. There’s nothing to enter."
+                                         : "Keep your iPhone upright. SkyPhone will tap the logo once. Don’t tap it yourself.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    // Keep the challenge legible for screen verification.
+                    if running && !passed {
+                        Text(model.challenge)
+                            .font(.system(size: 30, weight: .bold, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                            .padding(.vertical, 12).padding(.horizontal, 14)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    if !status.isEmpty {
+                        Text(status).accessibilityIdentifier("settings.tapResult")
+                    }
+                }
+                .padding(24)
+                .padding(.top, 36)
+                .multilineTextAlignment(.center)
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 12) {
+                    Text("Screen capture stays on this iPhone. This test uses the local VPN without starting ChatGPT.")
+                        .foregroundStyle(.secondary).font(.footnote)
+                    Button {
+                        passed = false
+                        interrupted = false
+                        running = true
+                    } label: {
+                        Text(running ? "Testing…" : (passed ? "Run again" : "Run test"))
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+                            .foregroundStyle(.white)
+                            .background(Color(red: 0.14, green: 0.35, blue: 0.88), in: RoundedRectangle(cornerRadius: 20))
+                    }
+                    .opacity(running || phase != .active ? 0.6 : 1)
+                    .disabled(running || phase != .active)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .multilineTextAlignment(.center)
+            }
+            .background(LinearGradient(colors: [.cyan.opacity(0.12), .blue.opacity(0.06), .clear],
+                                        startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            .navigationTitle("Test phone control")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() }.disabled(running) }
+            .inlineVPNChoice(vpnChoice)
+        }
+        .interactiveDismissDisabled(running)
+        .onChange(of: phase) { _, next in
+            if running && next != .active {
+                interrupted = true
+                model.cancelSelfTap()
+            }
+        }
+        .onDisappear { if running { model.cancelSelfTap() } }
+        .task(id: running) {
+            if running { await check() }
+        }
+    }
+
+    private func check() async {
+        enum TapCheckError: Error { case noFrame }
+        defer { running = false }
+        guard !model.testing, !model.pairing, !model.closing, model.agentRun?.active != true else {
+            status = "Finish the current session before testing."
+            return
+        }
+        SkyPhoneAnalytics.tapCheck("started")
+        defer { SkyPhoneAnalytics.tapCheck(passed ? "verified" : (interrupted ? "interrupted" : "failed")) }
+        let verificationPhone = recovery == .verification ? lastPhone : nil
+        let previousStart = model.localConnection.manualStartGeneration
+        status = "Connecting to this iPhone…"
+        do {
+            try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
+            try Task.checkCancellation()
+            // Only retry a missing marker, which fails before input submission.
+            // A newly delivered frame can still contain the previous sheet.
+            let testedSession = model.session?.id
+            let challenge = model.challenge
+            let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+            for attempt in 0..<3 {
+                let start = Date()
+                for _ in 0..<40 {
+                    if interrupted || ContinuousClock.now >= deadline ||
+                        (model.latestFrame?.metadata.receivedAt ?? .distantPast) > start { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard !interrupted, phase == .active, !Task.isCancelled,
+                      model.challenge == challenge else { throw CancellationError() }
+                guard ContinuousClock.now < deadline,
+                      let received = model.latestFrame?.metadata.receivedAt, received > start else {
+                    throw TapCheckError.noFrame
+                }
+                status = "Checking screen and touch…"
+                model.runSelfTap(target: target)
+                while model.testing && !interrupted && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard !interrupted, !Task.isCancelled else { throw CancellationError() }
+                guard !model.testing, !model.selfTapPassed, attempt < 2,
+                      model.lastSelfTapBlocker == "markerNotFound" else { break }
+            }
+            if model.testing {
+                status = "The check timed out. No tap was verified."
+            } else if model.selfTapPassed {
+                // A voluntary test can resolve the same phone's failed verification.
+                // Never dismiss a newer pairing or VPN request.
+                if recovery == .verification, let verificationPhone, lastPhone == verificationPhone,
+                   let testedSession, model.session?.id == testedSession,
+                   model.session?.device.id.rawValue == verificationPhone,
+                   model.challenge == challenge, phase == .active, !model.closing {
+                    recovery = .none
+                }
+                passed = true
+                status = "Screen and touch verified inside SkyPhone. Other apps haven’t been tested."
+            } else if model.lastSelfTapBlocker == "markerNotFound" {
+                status = "Couldn’t read the test code. No tap was sent. Try again."
+            } else {
+                status = model.lastSelfTapBlocker == nil ? "Couldn’t verify a tap. Try again." : model.message
+            }
+        } catch is CancellationError {
+            status = "Check interrupted. Keep SkyPhone open and try again."
+        } catch TapCheckError.noFrame {
+            status = "No new screen image arrived. Keep SkyPhone open and try again."
+        } catch {
+            status = "Couldn’t connect. Check Phone control and try again."
+        }
+        model.cancelSelfTap()
+        if !model.closing { await model.stop() }
+        // A successful tap hands a working route to Start sharing. Never
+        // tear down a reused route or a profile restored on cold launch.
+        if !passed && model.localConnection.manualStartGeneration != previousStart {
+            model.clearVPNWarning()
+            model.localConnection.disconnect()
+        }
     }
 }

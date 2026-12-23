@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Darwin
 @preconcurrency import NetworkExtension
 
 /// Host-app controller. Retain one instance per embedded provider identifier.
@@ -10,23 +11,33 @@ public final class CellUseTunnelController {
     private var manager: NETunnelProviderManager?
     private var busy = false
     private var cancelled = false
+    /// Changes only when an explicit connect starts our own tunnel. Reading
+    /// the initial status alone misses profiles already running at cold launch.
+    public private(set) var manualStartGeneration: UInt64 = 0
 
     public init(providerBundleIdentifier: String) {
         self.providerBundleIdentifier = providerBundleIdentifier
     }
 
-    public var status: NEVPNStatus { manager?.connection.status ?? .invalid }
+    private var sharedRoute: ExistingLocalRoute.Route?
+    public var usingExistingRoute: Bool { sharedRoute != nil }
+    public var status: NEVPNStatus {
+        if let sharedRoute { return ExistingLocalRoute.current() == sharedRoute ? .connected : .disconnected }
+        return manager?.connection.status ?? .invalid
+    }
 
     /// Saves the profile (iOS can ask for consent), starts it, and waits for connected.
     /// The timeout covers tunnel startup, not time spent in the system consent dialog.
     public func connect(configuration: TunnelConfiguration = .standard,
-                        displayName: String = "cell-use local connection") async throws {
+                        displayName: String = "cell-use local connection",
+                        confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         guard !busy else { throw TunnelError.operationInProgress }
         guard !providerBundleIdentifier.isEmpty else { throw TunnelError.invalidConfiguration }
         busy = true
         cancelled = false
         defer { busy = false }
 
+        sharedRoute = nil
         let saved = try await NETunnelProviderManager.loadAllFromPreferences()
         try checkCancellation()
         let matches = saved.filter {
@@ -36,8 +47,6 @@ public final class CellUseTunnelController {
         guard matches.count <= 1 else { throw TunnelError.invalidConfiguration }
         let manager = matches.first ?? NETunnelProviderManager()
         self.manager = manager
-        let existing = manager.protocolConfiguration as? NETunnelProviderProtocol
-        let existingConfiguration = try? TunnelConfiguration(providerValues: existing?.providerConfiguration)
         // A previous connection can still be stopping when the host retries.
         // Wait for that same profile rather than asking the user to retry again.
         if manager.connection.status == .disconnecting {
@@ -48,14 +57,24 @@ public final class CellUseTunnelController {
                 try await Task.sleep(for: .milliseconds(150))
             }
         }
-        let state = manager.connection.status
-        if state == .connected || state == .connecting || state == .reasserting {
-            guard existingConfiguration == configuration else { throw TunnelError.configurationInUse }
-            try await waitUntilConnected(manager)
-            return
-        }
-        guard state != .disconnecting else { throw TunnelError.operationInProgress }
-
+        guard let approval = try await VPNRoutePolicy.resolve(
+            candidates: ExistingLocalRoute.activeTunnels,
+            reuse: {
+                try self.checkCancellation()
+                if try await self.reuseOwnProfile(manager, matching: configuration) { return true }
+                guard configuration == .standard else { return false }
+                let shared = await ExistingLocalRoute.verify()
+                try self.checkCancellation()
+                // Status can change while the round-trip probe is in flight.
+                if try await self.reuseOwnProfile(manager, matching: configuration) { return true }
+                guard let shared else { return false }
+                self.sharedRoute = shared
+                return true
+            },
+            confirm: confirmSwitch
+        ) else { return }
+        try checkCancellation()
+        guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         let tunnel = NETunnelProviderProtocol()
         tunnel.providerBundleIdentifier = providerBundleIdentifier
         tunnel.serverAddress = configuration.deviceAddress
@@ -70,7 +89,10 @@ public final class CellUseTunnelController {
         // Reload the saved configuration before requesting its connection.
         try await manager.loadFromPreferences()
         try checkCancellation()
+        // iOS can spend an arbitrary time in the profile permission dialog.
+        guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         try manager.connection.startVPNTunnel()
+        manualStartGeneration &+= 1
         do {
             try await waitUntilConnected(manager)
         } catch {
@@ -79,9 +101,88 @@ public final class CellUseTunnelController {
         }
     }
 
+    private func reuseOwnProfile(_ manager: NETunnelProviderManager,
+                                 matching configuration: TunnelConfiguration) async throws -> Bool {
+        switch manager.connection.status {
+        case .connected, .connecting, .reasserting:
+            let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol
+            guard tunnel?.providerBundleIdentifier == providerBundleIdentifier,
+                  (try? TunnelConfiguration(providerValues: tunnel?.providerConfiguration)) == configuration
+            else { throw TunnelError.configurationInUse }
+            try await waitUntilConnected(manager)
+            return true
+        case .disconnecting: throw TunnelError.operationInProgress
+        default: return false
+        }
+    }
+
+    /// Renew only our own still-connected, standard, manually started route.
+    /// Never rewrite preferences, displace another VPN or restart after Stop.
+    public func renewStalledRoute(until deadline: ContinuousClock.Instant,
+                                  eligible: @MainActor () -> Bool) async throws -> Bool {
+        try checkCancellation()
+        guard sharedRoute == nil, !busy, let manager, manager.isEnabled, !manager.isOnDemandEnabled,
+              let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              tunnel.providerBundleIdentifier == providerBundleIdentifier,
+              (try? TunnelConfiguration(providerValues:tunnel.providerConfiguration)) == .standard,
+              manager.connection.status == .connected, eligible(),
+              ContinuousClock.now.advanced(by:.seconds(2)) < deadline,
+              let own = ExistingLocalRoute.current(),
+              own.address == inet_addr(TunnelConfiguration.standard.interfaceAddress),
+              try ExistingLocalRoute.activeTunnels() == [own.index] else { return false }
+        busy = true
+        defer { busy = false }
+        manager.connection.stopVPNTunnel()
+        while manager.connection.status != .disconnected {
+            try checkCancellation()
+            guard eligible(), ContinuousClock.now < deadline,
+                  manager.connection.status != .invalid else { throw TunnelError.connectionStopped }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        try checkCancellation()
+        guard eligible(), ContinuousClock.now < deadline, try ExistingLocalRoute.activeTunnels().isEmpty
+        else { throw TunnelError.connectionStopped }
+        try manager.connection.startVPNTunnel()
+        do {
+            try await waitUntilConnected(manager, until:deadline, eligible:eligible)
+            return true
+        } catch {
+            manager.connection.stopVPNTunnel()
+            throw error
+        }
+    }
+
+    /// Recover a tunnel lost during an active connection request. Never create,
+    /// enable, or rewrite a profile, or reverse an explicit disconnect.
+    public func recoverInterruptedStart() async throws -> Bool {
+        try checkCancellation()
+        guard sharedRoute == nil, !busy, let manager else { return false }
+        busy = true
+        defer { busy = false }
+        try await manager.loadFromPreferences()
+        try checkCancellation()
+        guard manager.isEnabled, !manager.isOnDemandEnabled,
+              let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              tunnel.providerBundleIdentifier == providerBundleIdentifier,
+              (try? TunnelConfiguration(providerValues:tunnel.providerConfiguration)) == .standard
+        else { return false }
+        switch manager.connection.status {
+        case .connected: return true
+        case .disconnected:
+            // Automatic recovery has no current user decision.
+            guard try ExistingLocalRoute.activeTunnels().isEmpty else { return false }
+            try manager.connection.startVPNTunnel()
+        case .connecting, .reasserting: break
+        default: return false
+        }
+        try await waitUntilConnected(manager)
+        return true
+    }
+
     /// Stops only the profile selected by this controller, including pending startup.
     public func disconnect() {
         cancelled = true
+        if sharedRoute != nil { sharedRoute = nil; return }
         manager?.connection.stopVPNTunnel()
     }
 
@@ -90,12 +191,15 @@ public final class CellUseTunnelController {
         if cancelled { throw CancellationError() }
     }
 
-    private func waitUntilConnected(_ manager: NETunnelProviderManager) async throws {
+    private func waitUntilConnected(_ manager: NETunnelProviderManager,
+                                    until limit: ContinuousClock.Instant? = nil,
+                                    eligible: @MainActor () -> Bool = { true }) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(15))
+        let deadline = limit ?? clock.now.advanced(by: .seconds(15))
         var sawStarting = false
         while clock.now < deadline {
             try checkCancellation()
+            guard eligible() else { throw CancellationError() }
             switch manager.connection.status {
             case .connected: return
             case .connecting, .reasserting: sawStarting = true

@@ -10,6 +10,9 @@ of the pinned upstream license is also in this repository's Licenses directory.
 Device Hub includes a patched
 MIT-licensed idevice library, copyright Jackson Coxson and contributors.
 
+`Patches/idevice-same-device.patch` adapts the optional PIN-less mode from
+[mh-mobile/idevice](https://github.com/mh-mobile/idevice/tree/89cdb2409643deabab99999286b4c4d091c7c068) under the same MIT license.
+
 `Patches/idevice-cryptex.patch` adapts the Cryptex1, RemoteXPC and TSS code
 from [idevice 49e9584](https://github.com/jkcoxson/idevice/tree/49e95846aede47a819177fcd51fcfbf92f1087a1)
 under the same MIT license. SkyPhone uses HTTPS for Apple personalization.
@@ -83,3 +86,28 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## iphone-control (ictl-ax)
+The local foreground monitor uses ictl-ax from Mobile Dive a2896b4, adapted to the pinned idevice dependency. Its license follows.
+
+MIT License
+
+Copyright (c) 2026 iphone-control contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

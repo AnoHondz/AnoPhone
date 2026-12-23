@@ -40,47 +40,73 @@ final class ProbeModel {
         providerBundleIdentifier: (Bundle.main.bundleIdentifier ?? "com.example.skydive") + ".tunnel")
     private(set) var possibleVPNConflict = false
     private(set) var checkingVPN = false
+    private(set) var chatGPTUnreachable = false
     @ObservationIgnored private var connectivityCheck: Task<Void,Never>?
+    @ObservationIgnored private var vpnBaseline: ChatGPTReachability.Result = .unknown
 
-    func connectLocalVPN() async throws {
-        if localConnection.status == .connected {
-            try await localConnection.connect(displayName:"SkyPhone")
-            return
-        }
-        clearVPNWarning()
-        // Run alongside profile setup. Ignore a baseline that finishes after the
-        // tunnel starts, and never delay pairing or session startup for the probe.
-        let baseline = Task {
+    func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws {
+        let generation = localConnection.manualStartGeneration
+        if localConnection.status != .connected { clearVPNWarning() }
+        // Baseline is best-effort. Never wait for it or mistake a late response
+        // on the new route for evidence that the old one worked.
+        let baseline = Task { @MainActor in
+            guard localConnection.status != .connected else { return }
             let result = await ChatGPTReachability.check()
-            return localConnection.status == .connected ? .unknown : result
+            guard !Task.isCancelled, generation == localConnection.manualStartGeneration,
+                  localConnection.status != .connected else { return }
+            vpnBaseline = result
         }
         defer { baseline.cancel() }
-        try await localConnection.connect(displayName:"SkyPhone")
+        try await localConnection.connect(displayName:"SkyPhone", confirmSwitch:confirmSwitch)
         try Task.checkCancellation()
-        baseline.cancel()
-        guard await baseline.value == .reachable else { return }
-        try Task.checkCancellation()
-        checkVPNReachability()
+        guard generation != localConnection.manualStartGeneration else {
+            if localConnection.usingExistingRoute { clearVPNWarning() }
+            return
+        }
+        checkVPNReachability(recheck: false)
     }
 
-    func checkVPNReachability() {
+    func checkVPNReachability(recheck: Bool = true) {
+        guard localConnection.status == .connected, !localConnection.usingExistingRoute else {
+            clearVPNWarning()
+            return
+        }
         connectivityCheck?.cancel()
+        let generation = localConnection.manualStartGeneration
+        let before = vpnBaseline
         checkingVPN = true
         connectivityCheck = Task { [weak self] in
-            let after = await ChatGPTReachability.check()
+            let after = await ChatGPTReachability.afterSwitch()
             guard let self, !Task.isCancelled else { return }
             checkingVPN = false
-            possibleVPNConflict = localConnection.status == .connected &&
-                ChatGPTReachability.possibleConflict(before:.reachable, after:after)
+            guard generation == localConnection.manualStartGeneration,
+                  localConnection.status == .connected, !localConnection.usingExistingRoute else {
+                clearVPNWarning()
+                return
+            }
+            chatGPTUnreachable = after == .unreachable
+            possibleVPNConflict = ChatGPTReachability.possibleConflict(before:before, after:after)
+            SkyPhoneAnalytics.vpnReachability(before:before, after:after, recheck:recheck)
         }
+    }
+
+    var vpnRecoveryHint: String {
+        possibleVPNConflict
+            ? "ChatGPT stopped responding after SkyPhone connected. Try another network, or disconnect SkyPhone and reconnect your usual VPN in its app."
+            : "Couldn’t reach ChatGPT. Check your network. If you need another VPN, disconnect SkyPhone and reconnect your VPN in its app."
     }
 
     func clearVPNWarning() {
         connectivityCheck?.cancel()
+        vpnBaseline = .unknown
         checkingVPN = false
+        chatGPTUnreachable = false
         possibleVPNConflict = false
     }
 
+    // Match the exact Settings row without exposing the phone name, a device
+    // identifier, or any part of the secret. This label is not authentication.
+    private(set) var pairingHostName = PairingHostLabel.base
     private(set) var advertising = false
     private(set) var pairedNow = false
     private(set) var justPairedDevice: DeviceSummary?
@@ -94,8 +120,7 @@ final class ProbeModel {
     private(set) var pairingAttempt: PairingAttempt?
     private(set) var needsPairingSaveRecovery = false
     private(set) var pairingSummary: String?
-    private(set) var pairingCode: String?
-    private(set) var challenge = ProbeModel.newChallenge()
+    private(set) var challenge = ProbeChecks.newChallenge()
     private(set) var pairing = false
     private(set) var connecting = false
     private(set) var closing = false
@@ -112,7 +137,6 @@ final class ProbeModel {
     private(set) var targetVisibleAtLastAttempt: Bool?
     private(set) var targetGeometryStatus: ProbeTargetGeometry.Status?
     private(set) var lastFailure: DeviceHubError?
-    private(set) var notificationsAvailable = false
     private(set) var discoveryActive = false
     private(set) var discoveryMessage = "Discovery has not started."
     private(set) var discoveryStarts = 0
@@ -218,7 +242,7 @@ final class ProbeModel {
         armRuntime(session: session, agent: agent, provider: "ScriptedPhoneAgent.tapWaitTapFinish", demo: "calculator")
     }
     var canArmControlDemo: Bool {
-        !extendedRun && agentRun == nil && hasSession && inputReady && !backgrounded && !evidence.ended &&
+        !closing && !extendedRun && agentRun == nil && hasSession && inputReady && !backgrounded && !evidence.ended &&
         !selectedGate.attempted && !selectedGate.armed && sequenceGate.stage == .idle
     }
     var glideStatus = ""
@@ -297,9 +321,9 @@ final class ProbeModel {
         (!extendedRun || (continuedWork.running && ProcessInfo.processInfo.systemUptime - runStartedAt <= 25))
     }
 
-    var routeMode: ConnectionRoute.Mode = .localVPN
+    var routeMode: ConnectionRoute.Mode = .skyPhone
     var vpnPeer = "10.7.0.1"
-    private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .localVPN)
+    private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .skyPhone)
     private(set) var routeMessage = "Enable LocalDevVPN, then keep Wi-Fi on for discovery."
     private(set) var applyingRoute = false
 
@@ -338,8 +362,8 @@ final class ProbeModel {
     @ObservationIgnored private var framesTask: Task<Void, Never>?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var backgroundLease: UIBackgroundTaskIdentifier = .invalid
-    @ObservationIgnored private var pendingTargetActivation = false
-    @ObservationIgnored private var probeDeadline: Date?
+    @ObservationIgnored private var pendingTap: TapVerification?
+    private(set) var selfTapPassed = false
     @ObservationIgnored private var calculatorSentAt: Date?
     @ObservationIgnored private var calculatorZeroLayout: CalculatorScreen?
     @ObservationIgnored private var calculatorArmed = false
@@ -380,13 +404,13 @@ final class ProbeModel {
 
     func prepare() async {
         guard !initialized else { return }
-        routeMode = .localVPN
+        routeMode = .skyPhone
         vpnPeer = TunnelConfiguration.standard.deviceAddress
         await configureClient()
     }
 
-    @ObservationIgnored private var freshClient: (() -> DeviceHubClient)?
-    func restartPhoneDiscovery() async throws {
+    @ObservationIgnored private var freshClient: ((UUID?, String) throws -> DeviceHubClient)?
+    func restartPhoneDiscovery(hostName: String? = nil) async throws {
         guard canStart, !backgrounded, let freshClient else { return }
         let observer = routeDiagnostics
         await availability.stop()
@@ -394,7 +418,15 @@ final class ProbeModel {
         guard canStart, !backgrounded, !discoveryStoppedByUser, observer === routeDiagnostics else { return }
         // DeviceHub schedules Bonjour teardown asynchronously. A fresh browser
         // isolates this attempt from late cleanup while reusing the same vault.
-        client = freshClient()
+        guard let observer else { return }
+        let discoveryID = await observer.replaceDiscovery()
+        // Keep the idle client in sync even if Stop arrived during the actor hop.
+        guard observer === routeDiagnostics else { return }
+        let name = hostName ?? pairingHostName
+        client = try freshClient(discoveryID, name)
+        pairingHostName = name
+        try Task.checkCancellation()
+        guard canStart, !backgrounded, !discoveryStoppedByUser else { return }
         startDiscovery()
     }
 
@@ -415,18 +447,18 @@ final class ProbeModel {
             routeDiagnostics = routeRecorder
             // Use only the screenshot service. Starting the display stream
             // coincided with loss of microphone input across apps on iOS.
-            let native = RoutedNativeClient.wrap(try NativeSessionClient.deviceHubLive(probeScreenshots: true),
-                route: route, diagnostics: routeRecorder)
-            let configuration = try DeviceHubTransportConfiguration(
-                controllerDisplayName: "SkyPhone", controllerModel: "Mac17,7",
-                remoteTargetPolicy: .authenticatedDevices)
+            let base = try NativeSessionClient.deviceHubLive(probeScreenshots: true)
             let vault = pairingVault
-            let makeClient = {
-                DeviceHubClient.live(nativeSessions: native, configuration: configuration,
+            let makeClient = { (id: UUID?, name: String) throws -> DeviceHubClient in
+                let configuration = try DeviceHubTransportConfiguration(
+                    controllerDisplayName: name, controllerModel: "Mac17,7",
+                    remoteTargetPolicy: .authenticatedDevices)
+                let native = RoutedNativeClient.wrap(base, route: route, diagnostics: routeRecorder, discoveryID: id)
+                return DeviceHubClient.live(nativeSessions: native, configuration: configuration,
                     diagnostics: diagnostics.recorder, pairingPersistence: vault)
             }
             freshClient = makeClient
-            client = makeClient()
+            client = try makeClient(nil, pairingHostName)
             devices = try await client!.pairedDevices()
             initialized = true
             message = "Keep LocalDevVPN enabled. Your saved pairing will be verified through the selected route."
@@ -487,6 +519,10 @@ final class ProbeModel {
 
     func cancelPairing() async {
         guard pairing, let pairingTask else { return }
+        // Claim the outcome synchronously before a queued expiration callback.
+        if !pairedNow { pairingFailed(.cancelled) }
+        pairingWork.finish(success: pairedNow)
+        LocalPairing.allow(false)
         pairingTask.cancel()
         await pairingTask.value
     }
@@ -509,11 +545,16 @@ final class ProbeModel {
             pairingSummary? += "]"
         }
         SkyPhoneAnalytics.trackPairing(attempt, backgrounded: backgrounded, detail: detail,
-                                      backgroundSeconds: elapsed, remainingSeconds: budget)
+                                      backgroundSeconds: elapsed, remainingSeconds: budget,
+                                      shortLease: backgroundLease != .invalid)
     }
 
-    func pairingFailed(_ failure: PairingAttempt.Failure) {
-        if pairingAttempt?.fail(failure) == true { recordPairing() }
+    func pairingFailed(_ failure: PairingAttempt.Failure,
+                       cancellationSource: PairingAttempt.CancellationSource = .cleanup) {
+        if pairingAttempt?.fail(failure, cancellationSource: cancellationSource) == true {
+            LocalPairing.allow(false)
+            recordPairing()
+        }
     }
 
     func pairingAdvanced(_ phase: PairingAttempt.Phase) {
@@ -530,6 +571,7 @@ final class ProbeModel {
         startDiscovery()
         newRun()
         needsPairingSaveRecovery = false
+        LocalPairing.allow(false)
         pairingAttempt = discoveryOnly ? nil : PairingAttempt()
         recordPairing()
         pairedNow = false
@@ -537,7 +579,7 @@ final class ProbeModel {
         advertising = false
         pairing = true
         evidence.stage(.pairing, generation: evidence.generation)
-        message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select SkyPhone."
+        message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select \(pairingHostName)."
         let generation = evidence.generation
         if !discoveryOnly {
             pairingWork.start(journey: journey, granted: { [weak self] in
@@ -547,31 +589,23 @@ final class ProbeModel {
                 self.endBackgroundLease()
             }, expired: { [weak self] in
                 guard let self, self.evidence.generation == generation, self.pairing, !self.pairedNow else { return }
-                self.pairingFailed(.backgroundExpired)
-                self.pairingTask?.cancel()
+                self.interruptPairing(.backgroundExpired)
             })
         }
         pairingTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 if self.evidence.generation == generation {
+                    LocalPairing.allow(false)
                     self.pairingWork.finish(success: self.pairedNow)
                     if !self.pairedNow {
-                        self.pairingFailed(Task.isCancelled ? .cancelled : .transport)
+                        self.pairingFailed(Task.isCancelled ? .cancelled : .transport, cancellationSource: .taskCancelled)
                     }
                     self.pairing = false
-                    self.pairingCode = nil
                     self.endBackgroundLease()
-                    if !discoveryOnly { self.clearPairingNotification() }
                 }
             }
             do {
-                // Discovery never presents a code. Keep notification service latency
-                // out of both the initial reveal and the handoff to real pairing.
-                if !discoveryOnly {
-                    let settings = await UNUserNotificationCenter.current().notificationSettings()
-                    notificationsAvailable = settings.authorizationStatus == .authorized
-                }
                 guard !Task.isCancelled else { return }
                 for try await event in client.pair(PairingRequest()) {
                     guard !Task.isCancelled, evidence.generation == generation else { return }
@@ -580,21 +614,18 @@ final class ProbeModel {
                         advertising = true
                         journey?.record(.step(.advertising))
                         message = "Pairing is discoverable. Open Developer Mode in Settings on this iPhone."
-                    case .waitingForCodeEntry(let code):
-                        guard !discoveryOnly else { continue }
-                        // First event displays the fresh code before leaving the app.
-                        // The second is the same challenge when Settings connects.
-                        let repeated = pairingCode == code.displayValue
-                        pairingCode = code.displayValue
-                        pairingAdvanced(repeated ? .peerConnected : .codeShown)
-                        journey?.record(.step(repeated ? .peer : .code))
-                        if repeated && backgrounded { await showPairingNotification(code.displayValue) }
+                        if !discoveryOnly {
+                            pairingAdvanced(.awaitingApproval)
+                            journey?.record(.step(.approval))
+                            updatePairingPermission()
+                        }
+                    case .waitingForCodeEntry:
+                        // Reject a stale, code-based native binary.
+                        throw DeviceHubError.pairingRejected
                     case .saving:
                         pairingAdvanced(.saving)
-                        pairingCode = nil
                         message = "Saving the pairing in this app’s Keychain…"
                         journey?.record(.step(.saving))
-                        clearPairingNotification()
                     case .paired(let device):
                         pairedNow = true
                         pairingAdvanced(.saved)
@@ -731,6 +762,7 @@ final class ProbeModel {
                         guard !Task.isCancelled, let self,
                               self.evidence.generation == generation,
                               frame.metadata.generation.rawValue == opened.id.rawValue else { return }
+                        if self.parkedToken != 0 { continue }
                         self.previousFrameTime = self.latestFrame?.metadata.receivedAt ?? .distantPast
                         self.latestFrame = frame
                         self.liveFrameSignal?.yield(())
@@ -786,11 +818,12 @@ final class ProbeModel {
     func runSelfTap(target: ProbeTargetControl) {
         guard !testing else { return }
         lastSelfTapBlocker = nil
+        selfTapPassed = false
         let geometry = target.measure()
         targetGeometryStatus = geometry.status
         targetVisibleAtLastAttempt = geometry.status == .valid
         guard !backgrounded else {
-            blockSelfTap("backgrounded", message: "Return to cell-use before testing. No tap was sent.")
+            blockSelfTap("backgrounded", message: "Return to SkyPhone before testing. No tap was sent.")
             return
         }
         guard let session else {
@@ -816,13 +849,13 @@ final class ProbeModel {
             case .occluded:
                 blockSelfTap("targetOccluded", message: "Another view covers the target or it is hidden. No tap was sent.")
             case .clipped:
-                blockSelfTap("targetOffscreen", message: "Scroll to the top so Test target is fully visible, then use Run self-tap beneath it.")
+                blockSelfTap("targetOffscreen", message: "Scroll until the entire target is visible and try again.")
             case .valid: break
             }
             return
         }
         guard ProbeChecks.isFresh(receivedAt: frame.metadata.receivedAt, now: Date()) else {
-            blockSelfTap("staleFrame", message: "The latest screen image is stale. No tap was sent. View report includes its age and the frame count.")
+            blockSelfTap("staleFrame", message: "The latest screen image is stale. No tap was sent. Try again.")
             return
         }
         testing = true
@@ -835,8 +868,7 @@ final class ProbeModel {
             defer {
                 if self.evidence.generation == generation {
                     self.testing = false
-                    self.pendingTargetActivation = false
-                    self.probeDeadline = nil
+                    self.pendingTap = nil
                 }
             }
             do {
@@ -846,7 +878,7 @@ final class ProbeModel {
                     blockSelfTap("markerNotFound", message: "The captured image does not contain this run’s marker. No tap was sent.")
                     return
                 }
-                guard !backgrounded, inputReady else {
+                guard !backgrounded, !closing, inputReady, !evidence.ended else {
                     blockSelfTap("readinessChanged", message: "The app or input channel became unavailable during verification. No tap was sent.")
                     return
                 }
@@ -866,18 +898,33 @@ final class ProbeModel {
                 let point = TargetPixelPoint(
                     x: Double(normalizedPoint.x) * Double(frame.image.width),
                     y: Double(normalizedPoint.y) * Double(frame.image.height))
-                pendingTargetActivation = true
-                probeDeadline = Date().addingTimeInterval(3)
+                pendingTap = TapVerification(issued: ProcessInfo.processInfo.systemUptime)
                 try await session.command(.tap(point))
                 guard !Task.isCancelled, evidence.generation == generation else { return }
-                try await Task.sleep(for: .seconds(2))
-                if !evidence.targetActivated {
-                    message = "Input was submitted, but the target did not activate. This is not a pass."
+                pendingTap?.acknowledge(at: ProcessInfo.processInfo.systemUptime)
+                while let tap = pendingTap, !tap.verified, tap.accepts(at: ProcessInfo.processInfo.systemUptime) {
+                    try await Task.sleep(for: .milliseconds(40))
                 }
+                guard !Task.isCancelled, evidence.generation == generation else { return }
+                guard pendingTap?.verified == true, !backgrounded, !evidence.ended,
+                      !closing, target.measure() == geometry else {
+                    blockSelfTap("unverified", message: "Couldn’t verify a tap on the target. Keep SkyPhone visible and try again.")
+                    return
+                }
+                evidence.receiveTargetActivation(generation: generation)
+                selfTapPassed = true
+                message = "Screen and touch verified inside SkyPhone. Other apps haven’t been tested."
             } catch {
-                if !Task.isCancelled, evidence.generation == generation { fail(error) }
+                if !Task.isCancelled, evidence.generation == generation {
+                    blockSelfTap("checkFailed", message: "Couldn’t verify screen and touch. Check Phone control and try again.")
+                }
             }
         }
+    }
+
+    func cancelSelfTap() {
+        probeTask?.cancel()
+        pendingTap = nil
     }
 
     private func blockSelfTap(_ code: String, message: String) {
@@ -886,13 +933,7 @@ final class ProbeModel {
     }
 
     func testTargetActivated() {
-        guard pendingTargetActivation, let deadline = probeDeadline, Date() <= deadline else {
-            message = "Manual target press. Use Run self-tap to test the automation connection."
-            return
-        }
-        pendingTargetActivation = false
-        evidence.receiveTargetActivation(generation: evidence.generation)
-        message = "Target activation observed after the submitted tap. Same-app probe passed; cross-app control is still untested."
+        pendingTap?.observeActivation(at: ProcessInfo.processInfo.systemUptime)
     }
 
     func sceneChanged(isBackground: Bool, streamingAudio: Bool = false) {
@@ -903,6 +944,7 @@ final class ProbeModel {
             recordLifecycle(isBackground ? .enteredBackground : .enteredForeground)
         }
         backgrounded = isBackground
+        updatePairingPermission()
         if isBackground, hasSession || pairing || connecting {
             if let started = backgroundStartedAt { agentRun?.beginBackground(at: started) }
             evidence.stage(.background, generation: evidence.generation)
@@ -917,7 +959,27 @@ final class ProbeModel {
         }
     }
 
+    @ObservationIgnored private var cellularGeneration: UUID?
+    @ObservationIgnored private var parkedToken: UInt64 = 0
+    @ObservationIgnored private var parkTimer: Task<Void,Never>?
+    @ObservationIgnored private var parkPathSeen = false
+    @ObservationIgnored private var parkMonitor: NWPathMonitor?
+    @ObservationIgnored private var cellularRoute: UInt64 = 0
+    @ObservationIgnored private var cellularPhone: String?
+    // Close admission synchronously. A rapid Start must never see a ready
+    // transport while its Swift executor is still draining on disconnect.
+    func disconnectAfterLiveStop() {
+        guard !closing else { return }
+        closing = true
+        inputReady = false
+        cellularGeneration = nil
+        Task { @MainActor in await self.stop() }
+    }
+
     func stop() async {
+        cellularGeneration = nil
+        clearPark()
+        LocalPairing.allow(false)
         agentRun?.cancel("stoppedByUser", notify: false)
         stopSequence("stoppedByUser")
         disarmSelectedTap(status: "stopped")
@@ -925,11 +987,11 @@ final class ProbeModel {
         continuedWork.finish(success: false)
         closing = true
         discoveryStoppedByUser = true
-        await availability.stop()
-        let generation = evidence.generation
         if pairing && !pairedNow { pairingFailed(.cancelled) }
         pairingWork.finish(success: pairedNow)
         pairingTask?.cancel()
+        await availability.stop()
+        let generation = evidence.generation
         connectTask?.cancel()
         probeTask?.cancel()
         eventsTask?.cancel()
@@ -937,9 +999,7 @@ final class ProbeModel {
         pairing = false
         connecting = false
         testing = false
-        pendingTargetActivation = false
-        pairingCode = nil
-        clearPairingNotification()
+        pendingTap = nil
         evidence.finish(generation: generation, cancelled: true)
         await closeSession(generation: generation)
         message = "Stopped. Saved evidence describes only the stages actually observed."
@@ -1046,7 +1106,8 @@ final class ProbeModel {
         targetGeometryStatus = nil
         inputReady = false
         lastFailure = nil
-        challenge = Self.newChallenge()
+        selfTapPassed = false
+        challenge = ProbeChecks.newChallenge()
     }
 
     private func handle(_ event: DeviceSessionEvent, generation: UUID) {
@@ -1055,7 +1116,7 @@ final class ProbeModel {
             evidence.stage(ProbeEvidence.Stage(rawValue: phase.rawValue) ?? .locating, generation: generation)
             message = phase.title
         case .hidReadinessChanged(let readiness):
-            inputReady = readiness == .ready
+            inputReady = !closing && parkedToken == 0 && readiness == .ready
             if readiness == .unavailable {
                 inputRevision &+= 1
                 latestFrame = nil
@@ -1064,6 +1125,8 @@ final class ProbeModel {
             }
             agentRun?.updateInputReadiness(inputReady)
         case .ended(let error):
+            cellularGeneration = nil
+            clearPark()
             agentRun?.cancel("sessionEnded", notify: false)
             stopSequence("sessionEndedBeforeCompletion")
             if selectedGate.armed { disarmSelectedTap(status: "sessionEndedBeforeTap") }
@@ -1095,6 +1158,8 @@ final class ProbeModel {
 
     private func closeSession(generation: UUID) async {
         guard evidence.generation == generation else { return }
+        cellularGeneration = nil
+        clearPark()
         agentRun?.cancel("sessionEnded", notify: false)
         stopSequence("sessionEndedBeforeCompletion")
         if selectedGate.armed { disarmSelectedTap(status: "sessionEndedBeforeTap") }
@@ -1118,10 +1183,24 @@ final class ProbeModel {
     func prepareForSettings() {
         // Inactive also covers temporary interruptions. If the early request
         // fails, sceneChanged will check again at the actual background transition.
-        if pairing && !pairedNow {
+        if pairing && !pairedNow && !backgrounded && pairingAttempt?.failure == nil {
             pairingWork.prepareForSettings()
             beginBackgroundLease(preflight: true)
         }
+    }
+
+    func interruptWaitingForUnlock() {
+        guard pairingAttempt?.phase == .awaitingApproval else { return }
+        interruptPairing(.deviceLocked)
+    }
+
+    private func interruptPairing(_ reason: PairingAttempt.Failure) {
+        guard pairing, !pairedNow, pairingAttempt?.failure == nil else { return }
+        // A commit may have reached the vault before its acknowledgement.
+        // Reconcile saved records on retry rather than replacing the challenge.
+        if pairingAttempt?.phase == .saving { needsPairingSaveRecovery = true }
+        pairingFailed(reason)
+        pairingTask?.cancel()
     }
 
     private var leaseID: UUID?
@@ -1133,10 +1212,18 @@ final class ProbeModel {
         backgroundLease = UIApplication.shared.beginBackgroundTask(withName: "PhoneProbe") { [weak self] in
             Task { @MainActor in
                 guard let self, self.leaseID == id, self.evidence.generation == generation else { return }
-                if self.pairing && !self.pairedNow { self.pairingFailed(.backgroundExpired) }
                 self.recordLifecycle(.backgroundLeaseExpired)
+                if self.pairing {
+                    // A short lease expiring while the app is active cannot
+                    // invalidate the pairing. Never tear down unrelated work.
+                    if self.backgrounded || UIApplication.shared.applicationState == .background {
+                        self.interruptPairing(.backgroundExpired)
+                        self.pairingWork.finish(success: self.pairedNow)
+                    }
+                    self.endBackgroundLease()
+                    return
+                }
                 self.evidence.expireBackgroundLease(generation: generation)
-                self.pairingTask?.cancel()
                 self.connectTask?.cancel()
                 self.probeTask?.cancel()
                 self.eventsTask?.cancel()
@@ -1149,8 +1236,8 @@ final class ProbeModel {
         if backgroundLease == .invalid {
             leaseID = nil
             if !preflight && pairing && !pairedNow {
-                pairingFailed(.backgroundDenied)
-                pairingTask?.cancel()
+                interruptPairing(.backgroundDenied)
+                pairingWork.finish(success: false)
             }
             return
         }
@@ -1174,24 +1261,9 @@ final class ProbeModel {
         backgroundLease = .invalid
     }
 
-    private func showPairingNotification(_ code: String) async {
-        guard notificationsAvailable else { return }
-        let content = UNMutableNotificationContent()
-        content.interruptionLevel = .timeSensitive
-        let deviceName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        content.title = "Pairing only · \(code)"
-        content.body = "“Enter Passcode” means the passcode you use to unlock your \(deviceName)."
-        let request = UNNotificationRequest(identifier: "phone-probe-pairing", content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
-    }
-
-    private func clearPairingNotification() {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["phone-probe-pairing"])
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["phone-probe-pairing"])
-    }
-
-    private static func newChallenge() -> String {
-        "PROBE" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+    func updatePairingPermission() {
+        LocalPairing.allow(backgrounded && pairing && pairingAttempt?.phase == .awaitingApproval &&
+                           pairingAttempt?.failure == nil && pairingAttempt?.expired() == false)
     }
 
     nonisolated private static func recognizeChallenge(_ frame: RemoteDisplayFrame, expected: String) async throws -> Bool {
@@ -1455,4 +1527,106 @@ final class ProbeModel {
         }
     }
 
+}
+
+// Only sessions that needed an offline bootstrap qualify. Stop drops all
+// capture and input services. A new Start must reopen them and see a new frame.
+extension ProbeModel {
+    func allowCellularRestart() {
+        cellularGeneration = evidence.generation
+        cellularRoute = localConnection.manualStartGeneration
+        cellularPhone = UserDefaults.standard.string(forKey:"glide.lastPhone")
+    }
+
+    private var canReuseCellularLink: Bool {
+        cellularGeneration == evidence.generation && !closing && !backgrounded &&
+        UIApplication.shared.applicationState == .active &&
+        UIApplication.shared.isProtectedDataAvailable && localConnection.status == .connected &&
+        !localConnection.usingExistingRoute && cellularRoute == localConnection.manualStartGeneration &&
+        cellularPhone != nil && cellularPhone == UserDefaults.standard.string(forKey:"glide.lastPhone") &&
+        !evidence.ended && session != nil
+    }
+
+    func parkCellularLink() -> Bool {
+        guard parkedToken == 0, canReuseCellularLink else { return false }
+        let token = skyphone_cellular_link(0, 0)
+        guard token != 0, skyphone_cellular_link(token, 1) == 1 else { return false }
+        parkedToken = token
+        latestFrame = nil
+        previousFrameTime = .distantPast
+        inputReady = false
+        let monitor = NWPathMonitor()
+        parkMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            Task { @MainActor in
+                guard let self, let monitor, self.parkMonitor === monitor else { return }
+                if self.parkPathSeen || path.status != .satisfied || path.usesInterfaceType(.wifi) {
+                    self.endCellularRestart()
+                } else {
+                    self.parkPathSeen = true
+                }
+            }
+        }
+        monitor.start(queue:DispatchQueue(label:"skyphone.cellular.restart"))
+        parkTimer = Task { @MainActor [weak self] in
+            let start = ContinuousClock.now
+            while !Task.isCancelled {
+                guard let self, self.parkedToken == token else { return }
+                let elapsed = start.duration(to:.now)
+                let idle = skyphone_cellular_link(token, 2) == 1
+                guard self.canReuseCellularLink, elapsed < .seconds(45),
+                      idle || elapsed < .seconds(3) else {
+                    self.endCellularRestart()
+                    return
+                }
+                try? await Task.sleep(for:.milliseconds(idle ? 500 : 100))
+            }
+        }
+        return true
+    }
+
+    private func clearPark() {
+        parkTimer?.cancel()
+        parkTimer = nil
+        parkMonitor?.cancel()
+        parkMonitor = nil
+        parkPathSeen = false
+        parkedToken = 0
+    }
+
+    func endCellularRestart() {
+        guard parkedToken != 0 else { return }
+        cellularGeneration = nil
+        clearPark()
+        disconnectAfterLiveStop()
+    }
+
+    func resumeCellularLink() async throws -> Bool {
+        let token = parkedToken
+        guard token != 0 else { return false }
+        let generation = evidence.generation
+        for _ in 0..<30 where parkedToken == token && skyphone_cellular_link(token, 2) != 1 {
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        let path = await CellularStartup.Path.sample()
+        try Task.checkCancellation()
+        guard generation == evidence.generation, !backgrounded,
+              UIApplication.shared.applicationState == .active else { throw CancellationError() }
+        guard parkedToken == token else { return false }
+        clearPark()
+        let start = Date()
+        if path == .cellular, canReuseCellularLink, skyphone_cellular_link(token, 3) == 1 {
+            for _ in 0..<100 {
+                guard !Task.isCancelled, canReuseCellularLink else { break }
+                if readyToStream, let seen = latestFrame?.metadata.receivedAt, seen >= start {
+                    return true
+                }
+                try? await Task.sleep(for:.milliseconds(60))
+            }
+        }
+        if !closing, generation == evidence.generation { await stop() }
+        try Task.checkCancellation()
+        guard !backgrounded, UIApplication.shared.applicationState == .active else { throw CancellationError() }
+        return false
+    }
 }

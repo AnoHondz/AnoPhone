@@ -75,25 +75,31 @@ enum SkyPhoneAnalytics {
         send(event, properties:properties, flush:reason != nil)
     }
 
-    static func denialRechecked(_ result: GlideAccount.DenialCheck) {
-        send(name:"Session Access Rechecked",properties:["recheck_result":result.rawValue],flush:true)
+    static func denialRechecked(_ result: GlideAccount.DenialCheck, failure: SkydiveAvailability.Failure?) {
+        var properties: Properties = ["recheck_result":result.rawValue]
+        if result == .unknown, let failure { properties["access_failure"] = failure.rawValue }
+        send(name:"Session Access Rechecked",properties:properties,flush:true)
     }
 
     enum AccessSource: String { case browser, code, restored, retry }
 
-    static func accessChecked(_ result: SkydiveAvailability, source: AccessSource) {
-        send(name:"Skydive Access Checked",properties:[
-            "access_result":result.rawValue, "check_source":source.rawValue
-        ],flush:true)
+    static func accessChecked(_ result: SkydiveAvailability, source: AccessSource,
+                              failure: SkydiveAvailability.Failure?, after403: Bool) {
+        var properties: Properties = [
+            "access_result":result.rawValue, "check_source":source.rawValue, "after_session_403":after403
+        ]
+        if result == .unknown, let failure { properties["access_failure"] = failure.rawValue }
+        send(name:"Skydive Access Checked",properties:properties,flush:true)
     }
 
     static func setup(_ signal: SetupJourney.Signal, step: SetupJourney.Step, attempt: Int, elapsed: TimeInterval) {
         var properties: Properties = [
             "setup_step": step.rawValue, "pairing_attempt": attempt, "elapsed_seconds": elapsed
         ]
+        if case .blocked(let reason) = signal { properties["support_id"] = SetupJourney.reference(reason) }
         if let reason = signal.reason { properties["setup_reason"] = reason }
         let flush: Bool = switch signal {
-        case .step(.entered), .step(.code), .step(.saved), .step(.ready), .blocked, .exited, .background: true
+        case .step(.entered), .step(.approval), .step(.saved), .step(.ready), .blocked, .exited, .background: true
         default: false
         }
         send(name:signal.name, properties:properties, flush:flush)
@@ -110,6 +116,28 @@ enum SkyPhoneAnalytics {
         send(name:"Phone Check Result", properties:properties, flush:true)
     }
 
+    static func tapCheck(_ outcome: String) {
+        send(name:"Local Tap Check", properties:["outcome":outcome], flush:true)
+    }
+
+    static func prefetch(_ outcome: String) {
+        send(name:"Developer Image Prefetch", properties:["outcome":outcome], flush:true)
+    }
+
+    static func vpnChoice(_ outcome: String, source: String) {
+        send(name:"Phone VPN Choice", properties:["outcome":outcome, "vpn_source":source], flush:true)
+    }
+
+    static func vpnReachability(before: ChatGPTReachability.Result, after: ChatGPTReachability.Result, recheck: Bool) {
+        send(name:"Phone VPN Reachability", properties:[
+            "before":before.rawValue, "after":after.rawValue, "recheck":recheck
+        ], flush:true)
+    }
+
+    static func vpnRoute(shared: Bool) {
+        send(name:"Phone VPN Route", properties:["existing_route":shared], flush:true)
+    }
+
     static func discovery(_ outcome: String, restarted: Bool) {
         send(name:"Phone Discovery Result", properties:["outcome":outcome, "restarted":restarted], flush:true)
     }
@@ -124,12 +152,15 @@ enum SkyPhoneAnalytics {
     }
 
     static func trackPairing(_ attempt: PairingAttempt, backgrounded: Bool, detail: PairSetupFailure? = nil,
-                             backgroundSeconds: Int? = nil, remainingSeconds: Int? = nil) {
+                             backgroundSeconds: Int? = nil, remainingSeconds: Int? = nil, shortLease: Bool = false) {
         var properties: Properties = [
             "phase": attempt.phase.rawValue,
             "elapsed_seconds": attempt.elapsed(),
             "backgrounded": backgrounded
         ]
+        properties["pair_background_source"] = attempt.failure == .backgroundDenied ? "denied" :
+            attempt.continuedProcessingGranted ? "continued" : shortLease ? "shortLease" : "none"
+        if let source = attempt.cancellationSource { properties["pair_cancel_source"] = source.rawValue }
         if let failure = attempt.failure { properties["reason"] = failure.rawValue }
         if let backgroundSeconds { properties["pair_background_seconds"] = backgroundSeconds }
         if let remainingSeconds { properties["pair_background_remaining_seconds"] = remainingSeconds }
@@ -143,14 +174,23 @@ enum SkyPhoneAnalytics {
         send(event, properties:properties, flush:attempt.failure != nil)
     }
 
-    static func trackSessionMilestone(_ event: Event, elapsed: TimeInterval) {
-        send(event, properties: ["elapsed_seconds": elapsed])
+    private static func addRequestTiming(_ trace: SessionConnection?, to properties: inout Properties) {
+        guard let trace, let seconds = trace.requestSeconds else { return }
+        properties["realtime_request_ms"] = Int((seconds * 1000).rounded())
+        properties["realtime_request_count"] = trace.requestCount
+    }
+
+    static func trackSessionMilestone(_ event: Event, elapsed: TimeInterval, trace: SessionConnection? = nil) {
+        var properties: Properties = ["elapsed_seconds": elapsed]
+        addRequestTiming(trace, to:&properties)
+        send(event, properties: properties)
         if event == .firstPhoneAction && isConfigured {
             UserDefaults.standard.set(false, forKey:pendingKey)
         }
     }
 
-    static func endSession(_ end: GlideReport.End, connected: Bool, firstActionAccepted: Bool, duration: TimeInterval,
+    static func endSession(_ end: GlideReport.End, connected: Bool, firstActionAccepted: Bool,
+                           serviceCode: GlideReport.ServiceCode?, duration: TimeInterval,
                            trace: SessionConnection?, ice: Int?, channel: Int?, possibleVPNConflict: Bool) {
         var properties: Properties = [
             "end_reason": end.rawValue,
@@ -158,7 +198,9 @@ enum SkyPhoneAnalytics {
             "first_action_accepted": firstActionAccepted,
             "duration_seconds": Int(duration.rounded())
         ]
+        if let serviceCode { properties["service_error_code"] = serviceCode.rawValue }
         if let trace {
+            addRequestTiming(trace, to:&properties)
             properties["failure_stage"] = trace.stage.rawValue
             properties["possible_vpn_conflict"] = possibleVPNConflict
             if let value = trace.httpStatus { properties["http_status"] = value }
