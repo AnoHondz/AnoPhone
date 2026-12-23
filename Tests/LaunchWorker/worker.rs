@@ -143,6 +143,8 @@ async fn connection_reuse_and_timeout() {
     assert_ne!(id, 0);
     assert_eq!(skydive_launch_begin(1), 0);
     tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(id,false),1);
+    assert_eq!(stage(text), 0, "no overlap before key release");
     assert_eq!(skydive_launch_poll(id,true),1);
     assert_eq!(PASTES.load(SeqCst),1);
     let cancelled = stage(text);
@@ -150,6 +152,14 @@ async fn connection_reuse_and_timeout() {
     skydive_launch_poll(cancelled,true);
     tokio::task::yield_now().await;
     assert_eq!(PASTES.load(SeqCst),1);
+    let next = stage(text);
+    assert_ne!(next, 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(next, false), 0, "wait for previous restore");
+    tokio::time::advance(std::time::Duration::from_millis(400)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(next, true), 1);
+    assert_eq!(PASTES.load(SeqCst), 2);
     // The capture loop drops the launch worker on suspension. A pending
     // request must neither survive that drop nor wake up in its replacement.
     let queued = skydive_launch_begin(1);
@@ -172,8 +182,10 @@ async fn connection_reuse_and_timeout() {
 }
 
 static PASTES: AtomicUsize = AtomicUsize::new(0);
-async fn stage_text(_: &mut tcp::handle::AdapterHandle, _: &mut RsdHandshake, _: u64, text: &str) -> Result<(), ()> {
+async fn stage_text(_: &mut tcp::handle::AdapterHandle, _: &mut RsdHandshake, id: u64, text: &str) -> Result<(), ()> {
     assert_eq!(text, "Café 東京 👋");
     PASTES.fetch_add(1, SeqCst);
+    quick_launch::finish(id, 1);
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     Ok(())
 }

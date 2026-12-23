@@ -1190,10 +1190,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                      }
                     if case let .typeText(text) = action, LiveText.needsPaste(text) {
                         guard contextIsValid() else { throw GlideError("Screen changed.") }
-                        try await PairedLauncher.stageText(text)
-                        guard contextIsValid() else { throw GlideError("Screen changed.") }
-                        try await KeyRelease.send {
-                            try await device.command(.keyTap(.character("v"), modifiers: [.command]))
+                        try await PairedLauncher.withStagedText(text) {
+                            guard contextIsValid() else { throw GlideError("Screen changed.") }
+                            try await KeyRelease.send {
+                                try await device.command(.keyTap(.character("v"), modifiers: [.command]))
+                            }
                         }
                     } else {
                         try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:contextIsValid,send:{ event in
