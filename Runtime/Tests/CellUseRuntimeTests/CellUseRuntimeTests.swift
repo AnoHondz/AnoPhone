@@ -87,3 +87,31 @@ private actor DelayedAgent: PhoneAgent {
     #expect(runtime.snapshot.stopReason == "hostStopped")
     await owned.disconnect()
 }
+
+
+// Virtual lab: a synthetic authenticated fixture connection alone cannot arm
+// phone input. Even a valid frame must include fresh input readiness.
+@Test @MainActor func labNoInputUntilOwnedFreshFrameAndInputReady() async throws {
+    let commands = Commands()
+    let owned = session(commands)
+    let foreign = session(Commands())
+    let runtime = CellUseRuntime(runID: UUID(), session: owned,
+        agent: ScriptedPhoneAgent(actions: [.tap(x: 0.25, y: 0.75), .finish]), configuration: configuration())
+    runtime.start(at: ProcessInfo.processInfo.systemUptime - 0.01)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(await commands.values.isEmpty)
+    runtime.receive(try frame(owned.id.rawValue), inputReady: false)
+    runtime.receive(try frame(foreign.id.rawValue), inputReady: true)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(await commands.values.isEmpty)
+    #expect(runtime.snapshot.observations.isEmpty)
+    runtime.receive(try frame(owned.id.rawValue), inputReady: true)
+    for _ in 0..<100 where runtime.snapshot.acceptedInputCount == 0 {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(await commands.values == [.tap(TargetPixelPoint(x: 25, y: 150))])
+    #expect(runtime.snapshot.acceptedInputCount == 1)
+    runtime.cancel("testEnded", notify: false)
+    await owned.disconnect()
+    await foreign.disconnect()
+}

@@ -114,3 +114,38 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
     #expect(!json.contains("synthetic-device"))
     #expect(!json.contains("synthetic-peer"))
 }
+
+
+// Virtual lab: reproduce the boundary after successful pairing discovery but a
+// failed secure session on the same destination. No real device or account.
+@Test func labSavedPairingVerificationDoesNotProveSecureSession() async throws {
+    let calls = Calls()
+    let diagnostics = RouteDiagnostics(mode: .localVPN)
+    let failure = NativeSessionFailure(code: "secure_connection_failed", stage: "synthetic_first_frame", retryable: true)
+    let native = NativeSessionClient(capabilities: .requiredLiveControl,
+        makePairingSession: { (_) async throws(NativeSessionFailure) in
+            inertSession()
+        },
+        makeRemoteSession: { (request) async throws(NativeSessionFailure) in
+            await calls.add(request)
+            throw failure
+        },
+        verifyRemotePairing: { (request) async throws(NativeSessionFailure) in
+            await calls.add(request)
+        })
+    let client = RoutedNativeClient.wrap(native,
+        route: try ConnectionRoute(mode: .localVPN, peer: "10.7.0.1"),
+        diagnostics: diagnostics, check: { _ in .tunnel })
+    let request = try fixture()
+    try await client.verifyRemotePairing(request)
+    await #expect(throws: failure) { try await client.makeRemoteSession(request) }
+    let seen = await calls.requests
+    #expect(seen.count == 2)
+    #expect(seen.allSatisfy { $0.service.endpoint.address == Data([10, 7, 0, 1]) && $0.service.endpoint.port == 49152 })
+    let evidence = await diagnostics.snapshot()
+    #expect(evidence.verificationSuccesses == 1)
+    #expect(evidence.events.last?.operation == "session")
+    #expect(evidence.events.last?.outcome == "failed")
+    #expect(evidence.events.last?.stage == "synthetic_first_frame")
+    #expect(!evidence.events.contains { $0.operation == "session" && $0.outcome == "created" })
+}
