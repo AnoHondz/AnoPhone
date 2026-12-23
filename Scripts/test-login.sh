@@ -124,12 +124,12 @@ final class AvailabilityStub: URLProtocol, @unchecked Sendable {
             "yes":.available, "no":.unavailable, "missing":.unknown, "wrongType":.unknown,
             "html":.unknown, "timeout":.unknown, "401":.unknown, "403":.unknown,
             "429":.unknown, "503":.unknown, "blockedPage":.unknown, "offline":.unknown,
-            "302":.unknown, "400":.unknown
+            "302":.unknown, "400":.unknown, "404":.unknown, "409":.unknown, "422":.unknown, "418":.unknown
         ]
         let probeFailures: [String:SkydiveAvailability.Failure] = [
             "429":.rateLimited, "503":.server, "401":.unauthorized, "403":.forbidden,
             "blockedPage":.forbiddenHTML, "offline":.offline, "html":.html, "timeout":.timeout,
-            "missing":.malformed, "wrongType":.malformed, "302":.redirect, "400":.otherHTTP
+            "missing":.malformed, "wrongType":.malformed, "302":.redirect, "400":.badRequest, "404":.notFound, "409":.conflict, "422":.unprocessable, "418":.otherHTTP
         ]
         for (key, expected) in cases {
             let credentials = GlideSession(access:"fixture",refresh:nil,accountID:key,expires:nil)

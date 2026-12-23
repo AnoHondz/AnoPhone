@@ -40,7 +40,7 @@ enum SkydiveAvailability: String {
     // establishes eligibility, even when its own response is HTTP 403.
     enum Failure: String {
         case timeout, offline, network, unauthorized, forbidden, forbiddenHTML
-        case rateLimited, server, redirect, otherHTTP, html, malformed, invalidResponse
+        case badRequest, notFound, conflict, unprocessable, rateLimited, server, redirect, otherHTTP, html, malformed, invalidResponse
 
         var hint: String {
             switch self {
@@ -52,7 +52,7 @@ enum SkydiveAvailability: String {
             case .forbiddenHTML, .html, .redirect: "The access check returned a web page or redirect. Try a network where ChatGPT works and check again."
             case .rateLimited: "Too many access checks. Wait a few minutes before trying again."
             case .server: "ChatGPT had a server error. Check access again in a few minutes."
-            case .otherHTTP, .malformed, .invalidResponse: "ChatGPT returned an unexpected response. Try again later."
+            case .badRequest, .notFound, .conflict, .unprocessable, .otherHTTP, .malformed, .invalidResponse: "ChatGPT returned an unexpected response. Try again later."
             }
         }
     }
@@ -76,6 +76,10 @@ enum SkydiveAvailability: String {
                 }
                 return (result.selection.available ? .available : .unavailable,nil)
             case 300..<400: return (.unknown,.redirect)
+            case 400: return (.unknown,.badRequest)
+            case 404: return (.unknown,.notFound)
+            case 409: return (.unknown,.conflict)
+            case 422: return (.unknown,.unprocessable)
             case 401: return (.unknown,.unauthorized)
             case 403: return (.unknown,html ? .forbiddenHTML : .forbidden)
             case 429: return (.unknown,.rateLimited)
