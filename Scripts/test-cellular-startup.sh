@@ -19,6 +19,7 @@ cat >> "$tmp/tests.swift" <<'SWIFT'
     var phase = Phase.active, status = Status.connected
     var cellularStep: CellularStartup? = .pause
     var cellularMessage = "", problem = ""
+    var restoreFailed = false
     var reconnect: Task<Void,Never>?
     var model: Fixture { self }
     var live: Fixture { self }
@@ -90,6 +91,7 @@ cat >> "$tmp/tests.swift" <<'SWIFT'
             await f.reconnect?.value
             await f.tap(.cellular)
             precondition(f.starts == 0 && !f.hasSession && f.cellularStep == nil, reason)
+            if reason == "stale" { precondition(f.restoreFailed) }
         }
         print("Cellular startup passed: path selection, retry eligibility, offline control, explicit voice, cancellation, failure and stale-state guards.")
     }
