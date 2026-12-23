@@ -501,7 +501,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         }
     }
 
-    func stop(_ reason: String = "Session ended.", _ end: GlideReport.End = .stopped) {
+    func stop(_ reason: String = "Session ended.", _ end: GlideReport.End = .stopped, allowCellularRestart: Bool = false) {
         guard active else { return }
         speech.finish()
         launcher.cancelLaunch()
@@ -530,6 +530,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if let usageAccount { diagnostics.measureEnd(usageAccount) }
         needsUnmute = false
         clearObservation()
+        let connectedAtStop = connected
         active = false; connected = false; generation = UUID()
         armed = false; paused = false
         audioMonitor?.cancel(); audioMonitor = nil; audioReady = false
@@ -539,10 +540,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         frameModel?.liveFrameSignal?.finish()
         frameModel?.liveFrameSignal = nil
         if let model = frameModel, let id = device?.id {
-            // Stop local capture too. Leave the paired VPN available.
-            Task { @MainActor in
-                guard !self.active, model.session?.id == id, !model.closing else { return }
-                await model.stop()
+            let parked = allowCellularRestart && connectedAtStop && end == .stopped && model.session?.id == id && model.parkCellularLink()
+            if !parked {
+                Task { @MainActor in
+                    guard !self.active, model.session?.id == id, !model.closing else { return }
+                    await model.stop()
+                }
             }
         }
         frameModel = nil
