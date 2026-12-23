@@ -121,7 +121,7 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
 @Test func labSavedPairingVerificationDoesNotProveSecureSession() async throws {
     let calls = Calls()
     let diagnostics = RouteDiagnostics(mode: .localVPN)
-    let failure = NativeSessionFailure(code: "secure_connection_failed", stage: "synthetic_first_frame", retryable: true)
+    let failure = NativeSessionFailure(code: "tls_psk_tunnel_failed", stage: "tls_psk_tunnel", retryable: true)
     let native = NativeSessionClient(capabilities: .requiredLiveControl,
         makePairingSession: { (_) async throws(NativeSessionFailure) in
             inertSession()
@@ -146,6 +146,7 @@ func missingVPNNeverCallsNativeTransport(_ status: VPNRouteStatus) async throws 
     #expect(evidence.verificationSuccesses == 1)
     #expect(evidence.events.last?.operation == "session")
     #expect(evidence.events.last?.outcome == "failed")
-    #expect(evidence.events.last?.stage == "synthetic_first_frame")
+    #expect(evidence.events.last?.stage == "tls_psk_tunnel")
+    #expect(evidence.events.last?.code == "tls_psk_tunnel_failed")
     #expect(!evidence.events.contains { $0.operation == "session" && $0.outcome == "created" })
 }
