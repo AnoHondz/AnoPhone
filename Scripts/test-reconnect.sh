@@ -155,12 +155,14 @@ struct Frame {
     var frameOrientation = Frame.Metadata.Orientation.portrait
     var stops = 0, restarts = 0, discoverySnapshots = 0, connects = 0
     var publishSnapshot = true, rejectOnRestart = false, disconnectOnRestart = false
+    var immediateResult: String?
     var verificationResult: (Int, String)?
     func verification(for id: String) async -> (Int, String)? { verificationResult }
     func restartPhoneDiscovery() async throws {
         restarts += 1
         startDiscovery()
         if publishSnapshot { discoverySnapshots += 1 }
+        if let immediateResult { verificationResult = (10, immediateResult) }
         if rejectOnRestart { verificationResult = (7, "rejected") }
         if disconnectOnRestart { localConnection.status = .disconnected }
     }
@@ -606,7 +608,15 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             if !["recover","twice"].contains(mode) { precondition(phone.connects == 0) }
             precondition(start.duration(to:ContinuousClock.now) <= .seconds(10))
         }
-        for mode in ["ok","stale","stillDown","cancel","rejectDuringRecovery"] {
+        // The previous snapshot can still show reachable during a new verification.
+        let checking = ProbeModel()
+        checking.discoveryActive = true
+        checking.verificationResult = (1, "started")
+        ContinuousClock.tick = { checking.verificationResult = (2, "rejected") }
+        do { try await checking.waitForPhone(target); fatalError("opened before verification finished") }
+        catch DiscoveryIssue.verificationRejected { precondition(checking.connects == 0) }
+        ContinuousClock.tick = nil
+        for mode in ["ok","stale","stillDown","cancel","rejectDuringRecovery","rejectOnRecoveryRestart","failDuringRecovery","unreachableOnRecoveryRestart"] {
             let phone = ProbeModel()
             phone.discoveryActive = true
             phone.devices[0].reachability = .unavailable
@@ -616,13 +626,20 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
                 if mode != "stillDown" { phone.devices[0].reachability = .reachable }
                 if mode == "cancel" { phone.backgrounded = true }
                 if mode == "stale" { phone.publishSnapshot = false }
+                if mode == "rejectOnRecoveryRestart" { phone.immediateResult = "rejected" }
+                if mode == "unreachableOnRecoveryRestart" { phone.immediateResult = "unreachable" }
+                if mode == "failDuringRecovery" { phone.verificationResult = (9, "failed") }
                 if mode == "rejectDuringRecovery" { phone.verificationResult = (9, "rejected") }
             }
             do {
                 try await phone.waitForPhone(phone.devices[0])
                 precondition(mode == "ok" && phone.connects == 1)
             } catch {
-                precondition(mode != "ok" && phone.connects == 0)
+                precondition(mode != "ok" && phone.connects == 0, mode)
+                if mode == "rejectOnRecoveryRestart" { precondition(error as? DiscoveryIssue == .verificationRejected) }
+                if ["unreachableOnRecoveryRestart","failDuringRecovery"].contains(mode) {
+                    precondition(error as? DiscoveryIssue == .verificationFailed)
+                }
             }
             if mode == "rejectDuringRecovery" { precondition(phone.restarts == 1) } // only the initial browser refresh
             precondition(phone.localConnection.recoveries == 1)

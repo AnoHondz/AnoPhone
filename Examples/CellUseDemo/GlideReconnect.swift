@@ -211,7 +211,10 @@ enum PreparationStep: UInt8 {
             try Task.checkCancellation()
             let latest = await verification(for: selected.id.rawValue)
             try Task.checkCancellation()
-            if let latest, latest.0 > beforeRecovery, latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
+            if let latest, latest.0 > beforeRecovery {
+                if latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
+                if latest.1 == "failed" { throw DiscoveryIssue.verificationFailed }
+            }
             guard connected == true, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
             let snapshot = discoverySnapshots
             try await restartPhoneDiscovery()
@@ -254,7 +257,9 @@ enum PreparationStep: UInt8 {
         defer { probe.stop() }
         let id = selected.id.rawValue
         let initialVerification = await verification(for: id)
-        var baseline = initialVerification?.0 ?? 0
+        // A VPN recovery replaces the browser and clears its old results.
+        // A fast result from that new browser must still be consumed on poll one.
+        var baseline = afterSnapshot == nil ? (initialVerification?.0 ?? 0) : 0
         var restarted = afterSnapshot != nil
         var verifiedAttempt = false
         var verifying = initialVerification?.1 == "started"
@@ -422,7 +427,7 @@ enum PreparationStep: UInt8 {
                 try await restartPhoneDiscovery()
                 continue
             }
-            if !requested, !backgrounded, canStart, discoveryActive,
+            if !requested, !backgrounded, !verifying, canStart, discoveryActive,
                afterSnapshot.map({ discoverySnapshots > $0 }) ?? true,
                verifySnapshot.map({ verifiedAfterRestart && discoverySnapshots > $0 }) ?? true,
                retrySnapshot.map({ discoverySnapshots > $0 }) ?? true,
