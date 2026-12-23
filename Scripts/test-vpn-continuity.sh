@@ -108,9 +108,16 @@ assert 'case .tapCheck: PhoneTapCheck(model: model)' in home
 PY
 
 # Exercise the actual recovery visibility and button action without a device.
-cat > "$tmp/offer.swift" <<'SWIFT'
+src=Examples/CellUseDemo
+sed -n '/^enum DiscoveryIssue:/,/^}/p' "$src/GlideReconnect.swift" > "$tmp/offer.swift"
+sed -n '/^enum PhoneSetupRecovery:/,/^}/p' "$src/PhoneSetup.swift" >> "$tmp/offer.swift"
+cat >> "$tmp/offer.swift" <<'SWIFT'
 final class Home {
-    var canStart = true, signedIn = true, busy = false, checkingAccess = false
+    var returning = true, phoneReady = false, signedIn = true, busy = false, checkingAccess = false
+    var model: Home { self }
+    var recovery = PhoneSetupRecovery.none
+    var availability: Availability?
+    enum Availability { case unavailable }
     var needsInitialCheck = false, skydiveAccessDenied = false, needsAccessDecision = false
     var requiresAccessRecheck = false, showVPNWarning = false, active = false, setup = false
     var cellularStep: Int?, reconnect: Int?
@@ -124,8 +131,9 @@ final class Home {
     }
 SWIFT
 home=Examples/CellUseDemo/GlideHome.swift
+sed -n '/^    private var hasPhone:/p; /^    private var canStart:/p; /^    private var resumingSetup:/,/^    }$/p; /^    private var actionTitle:/,/^    }$/p' "$home" >> "$tmp/offer.swift"
 sed -n '/^    private var offerSessionTest: Bool {/,/^    }$/p' "$home" >> "$tmp/offer.swift"
-echo '    func render() { action = nil; if offerSessionTest {' >> "$tmp/offer.swift"
+echo '    var title: String { actionTitle }; var resume: Bool { resumingSetup }; func render() { action = nil; if offerSessionTest {' >> "$tmp/offer.swift"
 sed -n '/} else if offerSessionTest {/ { n; p; }' "$home" >> "$tmp/offer.swift"
 cat >> "$tmp/offer.swift" <<'SWIFT'
     } }
@@ -135,6 +143,31 @@ func expectOffer(_ expected: Bool) {
     home.render()
     precondition((home.action != nil) == expected && !home.localTest)
 }
+precondition(home.title == "Start session" && !home.resume)
+home.returning = false
+precondition(home.title == "Set up phone control")
+home.returning = true
+home.phoneReady = true
+for issue in [DiscoveryIssue.verificationFailed, .verificationRejected, .vpnDisconnected] {
+    let reason = PhoneSetupRecovery(issue:issue)!
+    home.recovery = PhoneSetupRecovery(rawValue:reason.rawValue)!
+    precondition(home.title == "Resume setup" && home.resume)
+    expectOffer(issue == .verificationFailed)
+    home.skydiveAccessDenied = true
+    precondition(home.title == "Check access again" && !home.resume)
+    expectOffer(false)
+    home.skydiveAccessDenied = false
+    home.showVPNWarning = true
+    precondition(!home.resume)
+    expectOffer(false)
+    home.showVPNWarning = false
+}
+precondition(PhoneSetupRecovery(issue:.verificationRejected) == .pairAgain)
+precondition(PhoneSetupRecovery(issue:.vpnDisconnected) == .vpn)
+precondition(PhoneSetupRecovery(issue:.localNetworkDenied) == nil)
+home.phoneReady = false
+home.recovery = .none
+precondition(home.title == "Start session" && !home.resume)
 expectOffer(false)
 home.message = "SkyPhone couldn’t read your screen."
 expectOffer(true)

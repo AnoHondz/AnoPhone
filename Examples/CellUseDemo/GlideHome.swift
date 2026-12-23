@@ -54,7 +54,14 @@ struct GlideHome: View {
     @State private var reconnect: Task<Void,Never>?
     @State private var cellularStep: CellularStartup?
     @State private var cellularMessage = ""
-    private var canStart: Bool { returning || model.phoneReady }
+    @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
+    private var hasPhone: Bool { returning || model.phoneReady }
+    private var canStart: Bool { recovery == .none && hasPhone }
+    private var resumingSetup: Bool {
+        recovery != .none && account.signedIn && !account.busy && !account.checkingAccess &&
+        !needsInitialCheck && !account.skydiveAccessDenied && !account.needsAccessDecision &&
+        !live.active && reconnect == nil && cellularStep == nil && !showVPNWarning
+    }
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
@@ -68,7 +75,7 @@ struct GlideHome: View {
     @State private var finishingSetup = false
     private var choosingLogin: Bool { !account.signedIn && !account.busy }
     private var connectedBeforeSetup: Bool {
-        account.signedIn && !canStart && account.availability == .available && !account.checkingAccess &&
+        account.signedIn && !hasPhone && recovery == .none && account.availability == .available && !account.checkingAccess &&
         !account.skydiveAccessDenied && !account.needsAccessDecision && !live.active && reconnect == nil
     }
     @State private var confirmAccountSwitch = false
@@ -108,16 +115,17 @@ struct GlideHome: View {
     private var showVPNWarning: Bool {
         model.chatGPTUnreachable && !account.needsAccessDecision && !account.skydiveAccessDenied &&
         !account.checkingAccess && !needsInitialCheck &&
-        !live.active && !account.busy && reconnect == nil && canStart && problem.isEmpty
+        !live.active && !account.busy && reconnect == nil && hasPhone && problem.isEmpty
     }
 
     // A normal Stop or hangup clears the session message. Keep access and
     // VPN recovery focused on their own actions, even after an earlier failure.
     private var offerSessionTest: Bool {
-        guard canStart, account.signedIn, !account.busy, !account.checkingAccess,
+        guard hasPhone, account.signedIn, !account.busy, !account.checkingAccess,
               !needsInitialCheck, !account.skydiveAccessDenied, !account.needsAccessDecision,
               !account.requiresAccessRecheck, !showVPNWarning, cellularStep == nil,
               !live.active, reconnect == nil, !setup else { return false }
+        if recovery != .none { return recovery == .verification }
         return problem.isEmpty ? !live.message.isEmpty : restoreFailed
     }
 
@@ -156,6 +164,7 @@ struct GlideHome: View {
         if showVPNWarning { return "Check your connection" }
         if !account.signedIn { return "Connect ChatGPT" }
         if account.checkingAccess || needsInitialCheck { return "Checking Skydive access…" }
+        if resumingSetup { return "Finish phone setup" }
         if connectedBeforeSetup { return "ChatGPT connected" }
         if account.skydiveAccessDenied { return "Session declined" }
         if account.availability == .unavailable { return "Skydive unavailable" }
@@ -165,6 +174,7 @@ struct GlideHome: View {
     private var subtitle: String {
         if reconnect != nil { return "Keep your iPhone upright while SkyPhone connects." }
         if showVPNWarning { return model.vpnRecoveryHint }
+        if resumingSetup { return recovery.guidance }
         if let issue = live.issue { return issue.hint }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
@@ -208,6 +218,7 @@ struct GlideHome: View {
         if account.skydiveAccessDenied { return "Check access again" }
         if account.availability == .unavailable { return "Switch ChatGPT account" }
         if account.needsAccessDecision { return "Check again" }
+        if recovery != .none { return "Resume setup" }
         return canStart ? "Start session" : "Set up phone control"
     }
 
@@ -219,7 +230,7 @@ struct GlideHome: View {
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         if settings {
             settings = false
-            problem = "Settings closed. Tap Start session when you’re ready."
+            problem = canStart ? "Settings closed. Tap Start session when you’re ready." : ""
             return
         }
         beginSharing(fromShortcut:true)
@@ -259,7 +270,7 @@ struct GlideHome: View {
         }
         else if account.availability == .unavailable { confirmAccountSwitch = true }
         else if account.needsAccessDecision { Task { await checkAccess(.retry) } }
-        else if !canStart { setup = true }
+        else if !canStart { problem = ""; setup = true }
         else if fromShortcut && !shortcutConsent { SkyPhoneAnalytics.gate(.share); share = true }
         else { startSession() }
     }
@@ -334,7 +345,7 @@ struct GlideHome: View {
     }
 
     private func startSession(checkNotifications: Bool = true) {
-        guard cellularStep == nil else { return }
+        guard cellularStep == nil, canStart else { return }
         guard reconnect == nil, !live.active, account.signedIn, !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
         problem = ""
         restoreFailed = false
@@ -356,7 +367,11 @@ struct GlideHome: View {
                 let meter = Task { await account.usage() }
                 do {
                     if try await !model.resumeCellularLink() {
-                        try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
+                        try await model.restorePhone {
+                            let accepted = await vpnChoice.confirm()
+                            if !accepted && !Task.isCancelled { recovery = .vpn }
+                            return accepted
+                        }
                     }
                 }
                 catch { meter.cancel(); throw error }
@@ -382,22 +397,26 @@ struct GlideHome: View {
                         cellularStep = .pause
                         return
                     }
-                    problem = issue.guidance
+                    // Only persist a failure after ruling out cellular recovery.
+                    guard !Task.isCancelled else { return }
+                    if let step = PhoneSetupRecovery(issue:issue) { recovery = step }
+                    else { problem = issue.guidance }
                     return
                 }
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
-                case .tunnel: problem = "SkyPhone couldn’t start its local VPN. Check for another active VPN and try again."
+                case .tunnel: recovery = .vpn
                 case .network: problem = "Check Wi-Fi and SkyPhone’s Local Network permission, then try again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
                 default:
                     switch model.lastFailure {
-                    case .needsPairing, .corruptPairingRecord, .peerAuthenticationFailed:
+                    case .peerAuthenticationFailed, .pairingRejected: recovery = .pairAgain
+                    case .needsPairing, .corruptPairingRecord:
                         problem = "SkyPhone couldn’t verify your pairing. Open Settings, then Phone control to pair again."
                     case .developerImageUnavailable, .developerImageIncompatible:
                         problem = "Open Settings → Phone control → Reconnect → Prepare iPhone to install the developer image."
                     case .developerModeDisabled: problem = "Turn on Developer Mode in Settings under Privacy & Security."
-                    case .secureConnectionFailed: problem = "SkyPhone couldn’t open a secure connection. Keep your iPhone unlocked with Wi-Fi on and tap Start to retry."
+                    case .secureConnectionFailed: recovery = .verification
                     case .deviceLocked: problem = "Unlock this iPhone and try again."
                     default: problem = "SkyPhone couldn’t reach this iPhone. Check Wi-Fi and tap Start to retry."
                     }
@@ -589,12 +608,12 @@ struct GlideHome: View {
                             Task { await model.stop() }
                         }
                     }
-                    else if !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
+                    else if !resumingSetup && !account.requiresAccessRecheck && !live.message.isEmpty && account.signedIn && !account.skydiveAccessDenied {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
                     }
                 }
                 Spacer(minLength:compact ? 16 : 40)
-                if connectedBeforeSetup {
+                if connectedBeforeSetup || resumingSetup {
                     Label("Your screen and microphone are off.",systemImage:"lock.fill")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.bottom,20)
                 }
@@ -686,7 +705,7 @@ struct GlideHome: View {
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
-            if offerSessionTest || choosingLogin || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
+            if offerSessionTest || choosingLogin || resumingSetup || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
                 ScrollView { content.frame(minHeight:geo.size.height) }
                     .scrollBounceBehavior(.basedOnSize)
             } else {
