@@ -45,6 +45,15 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: bash Scripts/build-macos.sh
+      - run: bash Scripts/test-iphone17-simulator.sh
+      - name: Preserve iPhone 17 Pro Max lab results
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone17-pro-max-virtual-lab
+          path: .build/iphone17-lab/
+          include-hidden-files: true
+          if-no-files-found: warn
       - name: Preserve synthetic OCR fixture on failure
         if: failure()
         uses: actions/upload-artifact@v4
