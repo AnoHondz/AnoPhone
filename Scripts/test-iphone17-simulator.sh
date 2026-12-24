@@ -5,14 +5,40 @@ LAB="$PWD/.build/iphone17-lab"
 mkdir -p "$LAB"
 git rev-parse HEAD > "$LAB/source-commit.txt"
 xcodebuild -version > "$LAB/xcode-version.txt"
-# Match the physical phone model exactly; never silently substitute another.
-xcrun simctl list devices available -j > "$LAB/devices.json"
-DEVICE=$(python3 - "$LAB/devices.json" <<'PY'
-import json,sys
+# Locate or create the exact hardware profile on a compatible installed runtime.
+xcrun simctl list -j > "$LAB/simctl-inventory.json"
+SDK=$(xcrun --sdk iphonesimulator --show-sdk-version)
+DEVICE=$(python3 - "$LAB/simctl-inventory.json" "$SDK" <<'PY'
+import json, subprocess, sys
 d=json.load(open(sys.argv[1]))
-matches=[(r,x) for r,xs in d["devices"].items() for x in xs if "iOS" in r and x.get("isAvailable") and x["name"]=="iPhone 17 Pro Max"]
-if not matches: raise SystemExit("Exact iPhone 17 Pro Max simulator not available")
-print(sorted(matches,key=lambda p:p[0],reverse=True)[0][1]["udid"])
+def ver(x):
+    return tuple(int(p) for p in x.split("."))
+sdk=ver(sys.argv[2])
+expected="iPhone 17 Pro Max"
+types=[t for t in d["devicetypes"] if t.get("name")==expected]
+if len(types)!=1:
+    raise SystemExit("Exact iPhone 17 Pro Max device type not installed")
+typeid=types[0]["identifier"]
+runtimes=[]
+for r in d["runtimes"]:
+    if not r.get("isAvailable") or "iOS-" not in r["identifier"]: continue
+    v=ver(r["version"])
+    if v < (27,0) or v[:2] > sdk[:2]: continue
+    supported=r.get("supportedDeviceTypes")
+    if supported and not any(t.get("identifier")==typeid for t in supported): continue
+    runtimes.append(r)
+if not runtimes:
+    raise SystemExit("No installed compatible iOS 27 runtime for the exact model")
+for r in sorted(runtimes,key=lambda x: ver(x["version"]), reverse=True):
+    for device in d["devices"].get(r["identifier"],[]):
+        if device.get("isAvailable") and device.get("deviceTypeIdentifier")==typeid:
+            print(device["udid"]); sys.exit(0)
+for r in sorted(runtimes,key=lambda x: ver(x["version"]), reverse=True):
+    result=subprocess.run(["xcrun","simctl","create",expected,typeid,r["identifier"]],capture_output=True,text=True)
+    if result.returncode==0:
+        print(result.stdout.strip()); sys.exit(0)
+    print("Exact-model creation failed for",r["version"],result.stderr.strip(),file=sys.stderr)
+raise SystemExit("Could not create exact-model simulator on any compatible iOS 27 runtime")
 PY
 )
 xcrun simctl boot "$DEVICE" || xcrun simctl list devices booted | grep -F "$DEVICE"
@@ -34,7 +60,4 @@ kill -0 "$PID"
 xcrun simctl io "$DEVICE" screenshot "$LAB/launch.png"
 printf 'Simulator app launched and still running after eight seconds.\n' >> "$LAB/result.txt"
 printf 'Not verified: physical Developer Mode, device pairing, actual local VPN, secure DeviceHub transport or live screen/touch.\n' >> "$LAB/result.txt"
-# Exercise the upstream bounded first-frame geometry retry unit test on the host.
-cargo test --manifest-path .build/devicehub/Rust/Cargo.toml --package device-hub-ffi --locked first_frame_geometry_retry_never_publishes_an_unverified_display -- --nocapture | tee "$LAB/link01-test.log"
-grep -Eq '1 passed; 0 failed' "$LAB/link01-test.log"
-printf 'Upstream bounded first-frame geometry retry unit test passed.\n' >> "$LAB/result.txt"
+# Native first-frame regression runs separately on Linux, even if simulator provisioning fails.

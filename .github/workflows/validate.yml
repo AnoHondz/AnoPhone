@@ -68,3 +68,27 @@ jobs:
           name: unsigned-cell-use-demo
           path: .build/cell-use-demo-unsigned.ipa
           if-no-files-found: error
+  link01-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify pinned native source and execute LINK-01 regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 Scripts/bootstrap.py
+          export RUSTUP_TOOLCHAIN=1.95.0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          mkdir -p .build/link01-lab
+          cargo test --manifest-path .build/devicehub/Rust/Cargo.toml --package device-hub-ffi --locked first_frame_geometry_retry_never_publishes_an_unverified_display -- --nocapture 2>&1 | tee .build/link01-lab/link01-test.log
+          grep -Eq '1 passed; 0 failed' .build/link01-lab/link01-test.log
+          grep -Eq 'first_frame_geometry_retry_never_publishes_an_unverified_display.*ok' .build/link01-lab/link01-test.log
+      - name: Preserve native regression log
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: link01-native-regression
+          path: .build/link01-lab/
+          include-hidden-files: true
+          if-no-files-found: warn
