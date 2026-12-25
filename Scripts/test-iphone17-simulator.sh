@@ -5,6 +5,9 @@ LAB="$PWD/.build/iphone17-lab"
 mkdir -p "$LAB"
 git rev-parse HEAD > "$LAB/source-commit.txt"
 xcodebuild -version > "$LAB/xcode-version.txt"
+uname -m | grep -Fx arm64
+# Verify Xcode 27 before the lab build.
+grep -E '^Xcode 27(\.|$)' "$LAB/xcode-version.txt" >/dev/null
 # Locate or create the exact hardware profile on a compatible installed runtime.
 xcrun simctl list -j > "$LAB/simctl-inventory.json"
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-version)
@@ -41,11 +44,22 @@ for r in sorted(runtimes,key=lambda x: ver(x["version"]), reverse=True):
 raise SystemExit("Could not create exact-model simulator on any compatible iOS 27 runtime")
 PY
 )
+printf 'Exact model selected: %s\n' "$DEVICE" | tee "$LAB/device.txt"
+# Compile before booting to keep simulator background work out of the compiler.
+# Reuse a single SwiftPM checkout directory and explicitly target arm64.
+mkdir -p .build/SimulatorData/SourcePackages
+xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme CellUseDemo \
+  -derivedDataPath .build/SimulatorData \
+  -clonedSourcePackagesDirPath .build/SimulatorData/SourcePackages | tee "$LAB/packages.log"
+xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo -skipMacroValidation \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath .build/SimulatorData \
+  -clonedSourcePackagesDirPath .build/SimulatorData/SourcePackages \
+  -resultBundlePath "$LAB/simulator-build.xcresult" \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tee "$LAB/simulator-build.log"
+# The exact model is known; boot/install only after the generic simulator binary exists.
 xcrun simctl boot "$DEVICE" || xcrun simctl list devices booted | grep -F "$DEVICE"
 xcrun simctl bootstatus "$DEVICE" -b
-xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo -skipMacroValidation \
-  -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" \
-  -derivedDataPath .build/SimulatorData CODE_SIGNING_ALLOWED=NO build | tee "$LAB/simulator-build.log"
 APP="$PWD/.build/SimulatorData/Build/Products/Debug-iphonesimulator/CellUseDemo.app"
 test -d "$APP"
 BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
@@ -55,6 +69,7 @@ xcrun simctl install "$DEVICE" "$APP"
 LAUNCH=$(xcrun simctl launch --terminate-running-process "$DEVICE" "$BUNDLE")
 printf '%s\n' "$LAUNCH" >> "$LAB/result.txt"
 PID=$(printf '%s\n' "$LAUNCH" | awk '{print $NF}')
+[[ "$PID" =~ ^[0-9]+$ ]]
 sleep 8
 kill -0 "$PID"
 xcrun simctl io "$DEVICE" screenshot "$LAB/launch.png"
