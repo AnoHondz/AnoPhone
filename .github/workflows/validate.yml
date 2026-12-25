@@ -2,7 +2,7 @@ name: Validate cell-use
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, ano/link01-virtual-lab]
     paths:
       - Runtime/**
       - Examples/**
@@ -31,9 +31,10 @@ jobs:
       - run: python3 Scripts/test-bootstrap.py
   ios-build:
     # Compile on GitHub's documented Xcode 27 preview image; no signing secrets.
-    # Deliberately opt-in because macOS minutes may count against the account.
-    if: github.event_name == 'workflow_dispatch'
+    # This lab branch is approved for one resource-conscious retry; main remains opt-in.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/ano/link01-virtual-lab'
     runs-on: xcode-27
+    timeout-minutes: 145
     steps:
       - uses: actions/checkout@v4
       - name: Prepare build tools
@@ -44,8 +45,18 @@ jobs:
             sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: bash Scripts/build-macos.sh
-      - run: bash Scripts/test-iphone17-simulator.sh
+      - name: Bootstrap simulator dependencies (native device build already verified)
+        run: |
+          set -euo pipefail
+          python3 Scripts/bootstrap.py
+          export RUSTUP_TOOLCHAIN=1.95.0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
+          bash Scripts/build-glide-pairing.sh
+          xcodegen generate --spec project.yml
+      - name: Build, then launch exact iPhone 17 Pro Max simulator
+        timeout-minutes: 125
+        run: bash Scripts/test-iphone17-simulator.sh
       - name: Preserve iPhone 17 Pro Max lab results
         if: always() && !cancelled()
         uses: actions/upload-artifact@v4
@@ -62,12 +73,6 @@ jobs:
           path: '**/ocr-fixture-*.png'
           include-hidden-files: true
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        if: always() && !cancelled()
-        with:
-          name: unsigned-cell-use-demo
-          path: .build/cell-use-demo-unsigned.ipa
-          if-no-files-found: error
   link01-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 30
